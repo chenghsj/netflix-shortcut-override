@@ -30,6 +30,17 @@ describe('subtitle navigation', () => {
     expect(subtitleTimings(normalizeNetflixTimedText(document))).toEqual([{ startMs: 2500, endMs: 3500 }])
   })
 
+  it('uses the actual clock just before a cue, including very closely spaced starts', () => {
+    const cues = [
+      { startMs: 3000, endMs: 6000 }, { startMs: 6000, endMs: 7000 },
+      { startMs: 6040, endMs: 7500 }, { startMs: 9000, endMs: 10000 },
+    ]
+    expect(subtitleTarget(cues, 5980, 'next')).toBe(6000)
+    expect(subtitleTarget(cues, 5980, 'replay')).toBe(3000)
+    expect(subtitleTarget(cues, 6000, 'next')).toBe(6040)
+    expect(subtitleTarget(cues, 6000, 'replay')).toBe(6000)
+  })
+
   it('uses cue ends to distinguish the previous subtitle from the current one', () => {
     const cues = [{ startMs: 185_000, endMs: 188_000 }, { startMs: 195_000, endMs: 198_000 }, { startMs: 205_000, endMs: 208_000 }]
     expect(subtitleTarget(cues, 200_000, 'previous')).toBe(195_000)

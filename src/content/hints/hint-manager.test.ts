@@ -202,16 +202,17 @@ describe('HintManager', () => {
 
   it('replaces the loading spinner with plain error text when loading fails', () => {
     const manager = getHintManager(document)
-    manager.show({ type: 'text', label: 'Loading subtitles…', durationMs: null, loading: true })
-    const label = document.getElementById('shortcut-override-text-hint-label')
+    const loading = { type: 'text', label: 'Loading subtitles…', durationMs: null, loading: true } as const
+    manager.show(loading)
+    const label = document.getElementById('shortcut-override-loading-hint-label')
     const spinner = label?.querySelector('[data-hint-loading]')
     expect(spinner).toBeInTheDocument()
     expect(spinner).toHaveAttribute('aria-hidden', 'true')
     expect(label).toHaveTextContent('Loading subtitles…')
+    manager.dismiss(loading)
     manager.show({ type: 'text', label: 'Subtitle download failed' })
-    expect(document.getElementById('shortcut-override-text-hint-label')).toBe(label)
-    expect(label).toHaveTextContent('Subtitle download failed')
-    expect(label?.querySelector('[data-hint-loading]')).toBeNull()
+    expect(document.getElementById('shortcut-override-text-hint-label')).toHaveTextContent('Subtitle download failed')
+    expect(document.querySelector('[data-hint-loading]')).toBeNull()
   })
 
   it('refreshes the text duration on update and clears it when another hint replaces it', () => {

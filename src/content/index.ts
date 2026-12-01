@@ -78,7 +78,10 @@ const commandController = createShortcutCommandController(
         }, cancel)
       }
     },
-    onSeekRequested: recordUserSeek,
+    onSeekRequested: request => {
+      subtitleNavigation.cancel()
+      recordUserSeek(request)
+    },
     onSubtitleSizeChanged: (subtitleSize, targetDoc) => {
       if (isPipDocument(targetDoc)) {
         applySettings(normalizeSettings({ ...settings, pip: { ...settings.pip, subtitleSize } }))
@@ -185,7 +188,8 @@ const routeKeydown = (
 
   if (!canHandlePlaybackShortcut(targetDoc)) return
 
-  if (action) subtitleNavigation.cancel()
+  if (action === 'previousEpisode' || action === 'nextEpisode' || action === 'toggleSubtitles' ||
+    action === 'cycleSubtitleTrack' || action === 'previousSubtitleTrack') subtitleNavigation.cancel()
   if (action === 'playPause') {
     const video = findVideo(targetDoc)
     if (!video) return
@@ -194,6 +198,8 @@ const routeKeydown = (
       interceptShortcutEvent(event)
       return
     }
+
+    subtitleNavigation.cancel()
 
     if (mediaAction || code === 'MediaPlay' || code === 'MediaPause' || code === 'MediaStop') {
       executePlaybackControl(targetDoc, request, mediaAction, code)
@@ -269,6 +275,7 @@ const mediaSessionRouting = createMediaSessionRouting({
   routeKeydown,
   onPlaybackEffect: recordPlaybackIntent,
   onWatchChanged: () => {
+    subtitleNavigation.cancel()
     commandController.clearHoldSpeedInteraction(false)
   },
   playbackRequests,
@@ -282,7 +289,11 @@ pipManager = new PipManager({
   onKeydown: (event, targetDoc) => handleKeydown(event, targetDoc),
   onKeyup: event => handleKeyup(event),
   onBlur: clearHoldSpeedOnWindowBlur,
-  onUserSeek: () => recordPlaybackIntent(),
+  onScrubStart: subtitleNavigation.cancel,
+  onUserSeek: () => {
+    subtitleNavigation.cancel()
+    recordPlaybackIntent()
+  },
   onClick: (event, targetDoc) => {
     if (!settingsLoaded || !settings.enabled) return
     event.preventDefault()

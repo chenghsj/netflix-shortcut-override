@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.3
+
+- Repeated Previous and Next subtitle presses now move one cue per press, including while subtitles load. Just before a new cue starts, Next jumps to it and Replay returns to the most recently started cue.
+- Adjusting the volume preserves queued subtitle jumps and their loading indicator. Dragging the timeline in the player or Picture-in-Picture cancels pending jumps and replay. A shortcut pressed after the drag works from the new position.
+- After switching subtitle languages, the next shortcut uses the newly selected track even if the previous one is still loading. Subtitle navigation checks the episode when tracks share an ID and respects the Off selection when Netflix returns a forced narrative track.
+
 ## v0.7.2
 
 - Change the interface language, style, theme and playback preferences directly in the toolbar popup. Search for a setting to edit it in the results, or open Backup and restore from the popup menu.

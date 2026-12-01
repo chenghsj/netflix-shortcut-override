@@ -522,6 +522,45 @@ describe('content media shortcuts', () => {
     expect(press().defaultPrevented).toBe(false)
   })
 
+  it('keeps both D presses when volume is adjusted during the first caption download', async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    settings.subtitleNavigation.enabled = true
+    await saveSettings(settings)
+    document.body.append(document.createElement('video'))
+    let deliver!: (reply: { text: string }) => void
+    const seeks: number[] = []
+    const send = vi.mocked(chrome.runtime.sendMessage).mockImplementation((message, callback) => {
+      const { type, action, value } = message as unknown as { type: string; action?: string; value: number }
+      if (type === 'FETCH_NETFLIX_CAPTION') return new Promise(resolve => { deliver = resolve }) as never
+      if (action === 'seekTo') seeks.push(value)
+      if (typeof callback === 'function') callback({ success: true, result: { playerFound: true, seekCalled: true } })
+      return Promise.resolve() as never
+    })
+    const respond = (event: Event) => window.dispatchEvent(new CustomEvent('shortcut-override:caption-response', { detail: JSON.stringify({
+      source: 'shortcut-override', id: JSON.parse((event as CustomEvent<string>).detail).id,
+      metadata: { key: '123:volume:en', watchId: '123', url: 'https://a.nflxvideo.net/sub.vtt', currentMs: 500 },
+    }) }))
+    const press = (code: string, key: string) => {
+      const event = new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true })
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      window.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true }))
+    }
+    window.addEventListener('shortcut-override:caption-request', respond)
+    try {
+      press('KeyD', 'd')
+      await vi.waitFor(() => expect(deliver).toBeTypeOf('function'))
+      press('KeyD', 'd')
+      press('ArrowDown', 'ArrowDown')
+      expect(document.querySelector('[data-hint-loading]')).toBeVisible()
+      expect(document.querySelector('#shortcut-override-volume-hint-label')).toBeVisible()
+      deliver({ text: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne\n\n00:00:03.000 --> 00:00:04.000\nTwo' })
+      await vi.waitFor(() => expect(seeks).toEqual([1000, 3000]))
+      expect(document.querySelector('[data-hint-loading]')).toBeNull()
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ action: 'setVolume' }), expect.any(Function))
+    } finally { window.removeEventListener('shortcut-override:caption-request', respond) }
+  })
+
   it.each([false, true])('cancels a pending subtitle row when disabled, even if re-enabled before delivery (%s)', async reenable => {
     const settings = structuredClone(DEFAULT_SETTINGS)
     settings.subtitleNavigation.enabled = true

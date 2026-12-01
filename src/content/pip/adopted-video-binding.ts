@@ -15,6 +15,7 @@ type AdoptedVideoBindingOptions = {
   settings: ShortcutSettings
   onSettingsChange?: (settings: ShortcutSettings) => void
   onUserSeek: () => void
+  onScrubStart?: () => void
 }
 
 type PipControlAction = 'playPause' | 'seekBackward' | 'seekForward' | 'mute'
@@ -26,6 +27,7 @@ export class AdoptedVideoBinding {
   private readonly commands: AdoptedVideoBindingOptions['commands']
   private readonly onSettingsChange: AdoptedVideoBindingOptions['onSettingsChange']
   private readonly onUserSeek: () => void
+  private readonly onScrubStart: AdoptedVideoBindingOptions['onScrubStart']
   private readonly videoPlacement: VideoPlacement
   private settings: ShortcutSettings
   private videoArea: HTMLElement | null = null
@@ -40,6 +42,7 @@ export class AdoptedVideoBinding {
     this.settings = options.settings
     this.onSettingsChange = options.onSettingsChange
     this.onUserSeek = options.onUserSeek
+    this.onScrubStart = options.onScrubStart
     this.videoPlacement = new VideoPlacement(this.sourceDocument)
   }
 
@@ -106,6 +109,7 @@ export class AdoptedVideoBinding {
       pipWindow: this.pipWindow,
       video,
       videoArea,
+      onScrubStart: this.onScrubStart,
       seekTo: (milliseconds, isCurrent) => {
         this.onUserSeek()
         return this.playbackSession.seekTo(milliseconds, { video, isCurrent: () => this.settings.enabled && isCurrent() })

@@ -55,6 +55,7 @@ export type PipControlsOptions = {
   video: HTMLVideoElement
   videoArea: HTMLElement
   seekTo: (milliseconds: number, isCurrent: () => boolean) => Promise<PlaybackCommandResult>
+  onScrubStart?: () => void
   onVisibilityChange?: (visible: boolean) => void
   settings?: PipControlsSettings
   onAction?: (action: PipControlAction) => void
@@ -399,6 +400,7 @@ const STYLE_TEXT = `
 [data-pip-control="subtitle-option"][hidden] { display: none; }
 [data-pip-control="subtitle-option"] input {
   appearance: none;
+  box-sizing: border-box;
   display: grid;
   place-content: center;
   flex: 0 0 auto;
@@ -409,7 +411,7 @@ const STYLE_TEXT = `
   border-radius: 50%;
   background: transparent;
   cursor: pointer;
-  transition: border-color 120ms ease, border-width 120ms ease;
+  transition: border-color 120ms ease;
 }
 [data-pip-control="subtitle-option"] input:checked { border: 4px solid #e50914; }
 [data-pip-control="subtitle-option"] input:focus-visible {
@@ -453,6 +455,7 @@ export class PipControls {
   private readonly video: HTMLVideoElement
   private readonly videoArea: HTMLElement
   private readonly seekTo: PipControlsOptions['seekTo']
+  private readonly onScrubStart: PipControlsOptions['onScrubStart']
   private readonly onVisibilityChange: PipControlsOptions['onVisibilityChange']
   private readonly onAction: PipControlsOptions['onAction']
   private readonly onVolumeChange: PipControlsOptions['onVolumeChange']
@@ -481,6 +484,7 @@ export class PipControls {
     this.video = options.video
     this.videoArea = options.videoArea
     this.seekTo = options.seekTo
+    this.onScrubStart = options.onScrubStart
     this.onVisibilityChange = options.onVisibilityChange
     this.onAction = options.onAction
     this.onVolumeChange = options.onVolumeChange
@@ -594,6 +598,7 @@ export class PipControls {
       currentTimeLabel,
       durationLabel,
       seekTo: this.seekTo,
+      onScrubStart: this.onScrubStart,
       onReveal: () => this.revealControls(),
       onError: message => this.showError(message),
     })

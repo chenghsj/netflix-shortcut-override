@@ -117,7 +117,9 @@ Choose **Classic** or **Neobrutalism** as the interface style independently of l
 
 Subtitle timings are loaded on demand and cached in memory for the selected video/player session/track. During a download, a compact text hint and spinner remain visible until loading completes, fails, or the operation is cancelled. The spinner takes 1.6 seconds per revolution and respects reduced-motion preferences. Cache hits, successful jumps, and subtitle boundaries show no navigation hint. Failures use the volume-value text hint style for five seconds; `W` keeps the play/pause icon hint.
 
-Playback toggles, disabling the pending action, and closing its PiP window cancel pending navigation. Re-enabling a disabled action does not revive the cancelled request. A late response cannot seek or start playback after cancellation.
+While timings load, you can tap `D` twice to advance two subtitles. Each separate press counts. Adjusting the volume keeps the loading indicator visible and preserves the queued jumps. If you switch subtitle languages in Netflix, your first press after the switch uses the new track. With Netflix subtitles set to **Off**, select a subtitle language before using sentence jumps or replay.
+
+Toggling playback, dragging the timeline, or closing the PiP window cancels pending jumps and replay. In PiP, cancellation takes effect as soon as you start dragging. After releasing the timeline, you can press `D` to jump forward from the new position. Disabling a shortcut row cancels any queued presses for that row, even if you enable it again before loading finishes.
 
 This feature uses undocumented Netflix subtitle metadata and HTTPS subtitle delivery documents, so availability can vary by Netflix player build or selected track. It uses the currently selected track without changing its language. See [Permissions](#permissions) and [Privacy](#privacy) for subtitle CDN access.
 

@@ -1,3 +1,5 @@
+export const LOADING_HINT_ID = 'shortcut-override-loading-hint'
+export const LOADING_HINT_LABEL_ID = 'shortcut-override-loading-hint-label'
 export const TEXT_HINT_ID = 'shortcut-override-text-hint'
 export const TEXT_HINT_LABEL_ID = 'shortcut-override-text-hint-label'
 export const TEXT_HINT_VISIBLE_DURATION_MS = 5000
@@ -13,6 +15,7 @@ export const SEEK_HINT_ID = 'shortcut-override-seek-hint'
 export const HOLD_SPEED_HINT_ID = 'shortcut-override-hold-speed-hint'
 
 export const HINT_IDS = [
+  LOADING_HINT_ID,
   TEXT_HINT_ID,
   TEXT_HINT_LABEL_ID,
   MEDIA_HINT_ID,

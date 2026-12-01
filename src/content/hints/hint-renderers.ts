@@ -7,6 +7,8 @@ import {
   HINT_VISIBLE_OPACITY,
   HINT_VISIBLE_TRANSFORM,
   MEDIA_HINT_ID,
+  LOADING_HINT_ID,
+  LOADING_HINT_LABEL_ID,
   TEXT_HINT_ID,
   TEXT_HINT_LABEL_ID,
   TEXT_HINT_VISIBLE_DURATION_MS,
@@ -362,16 +364,19 @@ export const renderTextHint = (
   context: HintRendererContext,
   request: Extract<HintRequest, { type: 'text' }>
 ): void => {
+  const persistentLoading = request.loading && request.durationMs === null
+  const rootId = persistentLoading ? LOADING_HINT_ID : TEXT_HINT_ID
+  const labelId = persistentLoading ? LOADING_HINT_LABEL_ID : TEXT_HINT_LABEL_ID
   const current = context.getRoot()
-  const visible = current?.isConnected && current.id === TEXT_HINT_ID && current.style.opacity === HINT_VISIBLE_OPACITY
-  const root = visible ? current : context.createRoot(TEXT_HINT_ID, {
+  const visible = current?.isConnected && current.id === rootId && current.style.opacity === HINT_VISIBLE_OPACITY
+  const root = visible ? current : context.createRoot(rootId, {
     position: 'fixed', top: '0', left: '0', width: '100%', height: '100%',
     background: 'transparent', pointerEvents: 'none', zIndex: '2147483647',
     transition: PLAYBACK_HINT_ENTER_TRANSITION,
   })
-  let label = root.querySelector<HTMLElement>(`#${TEXT_HINT_LABEL_ID}`)
+  let label = root.querySelector<HTMLElement>(`#${labelId}`)
   if (!label) {
-    label = createLabeledHintLabel(context, TEXT_HINT_LABEL_ID, request.label)
+    label = createLabeledHintLabel(context, labelId, request.label)
     setStyles(label, { maxWidth: 'calc(100% - 32px)', width: 'max-content', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'center' })
     label.setAttribute('role', 'status')
     root.replaceChildren(label)
@@ -383,9 +388,9 @@ export const renderTextHint = (
       style.id = styleId
       style.textContent = `
         @keyframes shortcut-override-hint-spin { to { transform: rotate(360deg); } }
-        #${TEXT_HINT_LABEL_ID} [data-hint-loading] { animation: shortcut-override-hint-spin 1600ms linear infinite; }
+        :is(#${LOADING_HINT_LABEL_ID}, #${TEXT_HINT_LABEL_ID}) [data-hint-loading] { animation: shortcut-override-hint-spin 1600ms linear infinite; }
         @media (prefers-reduced-motion: reduce) {
-          #${TEXT_HINT_LABEL_ID} [data-hint-loading] { animation: none; }
+          :is(#${LOADING_HINT_LABEL_ID}, #${TEXT_HINT_LABEL_ID}) [data-hint-loading] { animation: none; }
         }
       `
       context.renderDoc.head.append(style)
@@ -404,6 +409,7 @@ export const renderTextHint = (
     label.textContent = request.label
   }
   positionLabeledHintLabel(label)
+  if (persistentLoading) label.style.top = 'calc(10% + 44px)'
   root.style.visibility = 'visible'
   root.style.opacity = HINT_VISIBLE_OPACITY
   if (!visible) {

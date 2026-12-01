@@ -190,60 +190,85 @@ export const executeNetflixPageApi = (
   const isOffTextTrack = (track: NetflixCaptionTrack | null | undefined): boolean =>
     isNoneTextTrack(track) || isForcedNarrativeTextTrack(track)
 
-  function findInternalTrackUrl(root: unknown, wantedIds: readonly string[]): string | null {
-    const visited = new WeakSet<object>();
-    let checked = 0;
-    function walk(value: unknown, depth: number): string | null {
-      if (
-        !value ||
-        typeof value !== "object" ||
-        visited.has(value) ||
-        depth > 14 ||
-        ++checked > 30_000
-      )
-        return null;
-      visited.add(value);
-      if (Array.isArray(value)) {
-        for (const entry of value) {
-          if (
-            entry &&
-            typeof entry === "object" &&
-            matchesTrackIds(entry as NetflixCaptionTrack, wantedIds)
-          ) {
-            const url = subtitleUrlFromTrack(entry);
-            if (url) return url;
-          }
-        }
-        for (const entry of value) {
-          const result = walk(entry, depth + 1);
-          if (result) return result;
-        }
-        return null;
-      }
-      // Inspect only own data properties: do not invoke arbitrary Netflix getters.
-      let descriptors: PropertyDescriptorMap;
-      try {
-        descriptors = Object.getOwnPropertyDescriptors(value);
-      } catch {
-        return null;
-      }
-      for (const [name, descriptor] of Object.entries(descriptors)) {
-        if (
-          ["parentNode", "ownerDocument", "window", "document"].includes(name) ||
-          !("value" in descriptor)
-        )
-          continue;
-        const result = walk(descriptor.value, depth + 1);
-        if (result) return result;
-      }
-      return null;
-    }
-    return walk(root, 0);
-  }
+  function findInternalTrackUrl(
+    player: CaptionPlayer, shared: readonly unknown[], wantedIds: readonly string[], watchId: string, sessionId: string,
+  ): string | null {
+    type Scope = 'unscoped' | 'current' | 'foreign'
+    const sharedObjects = new WeakSet<object>()
+    let url: string | null = null
 
+    function scopeForRecord(properties: PropertyDescriptorMap, inherited: Scope): Scope {
+      if (inherited === 'foreign') return 'foreign'
+      const title = properties.movieId?.value ?? properties.viewableId?.value ?? properties.watchId?.value
+      const session = properties.sessionId?.value
+      const hasTitle = typeof title === 'string' || typeof title === 'number'
+      const hasSession = typeof session === 'string' || typeof session === 'number'
+      if (hasTitle && String(title) !== watchId) return 'foreign'
+      if (hasSession && String(session) !== sessionId) return 'foreign'
+      return hasTitle || hasSession ? 'current' : inherited
+    }
+
+    // Inspect the shared catalogue first. A player's reference into an
+    // unlabelled shared list cannot establish ownership of its tracks.
+    function scan(roots: readonly unknown[], source: 'shared' | 'player', initialScope: Scope): boolean {
+      const sharedRegistry = source === 'shared'
+      const visited = { unscoped: new WeakSet<object>(), current: new WeakSet<object>(), foreign: new WeakSet<object>() }
+      const pending: { value: object; scope: Scope }[] = []
+      let complete = true
+      function visit(value: unknown, scope: Scope) {
+        if (!value || typeof value !== 'object' || visited[scope].has(value)) return
+        if (sharedRegistry && value === player && !shared.includes(player)) return
+        if (!sharedRegistry && sharedObjects.has(value)) return
+        if (pending.length >= 30_000) {
+          complete = false
+          return
+        }
+        visited[scope].add(value)
+        if (sharedRegistry) sharedObjects.add(value)
+        pending.push({ value, scope })
+      }
+
+      for (const root of roots) visit(root, initialScope)
+      for (const node of pending) {
+        if (Array.isArray(node.value)) {
+          for (const entry of node.value) visit(entry, node.scope)
+          continue
+        }
+        let properties: PropertyDescriptorMap
+        try { properties = Object.getOwnPropertyDescriptors(node.value) } catch { continue }
+        const scope = scopeForRecord(properties, node.scope)
+        if (scope === 'foreign' && !sharedRegistry) continue
+        const matches = scope === 'current' && ['trackId', 'new_track_id', 'id'].some(
+          name => wantedIds.includes(properties[name]?.value),
+        )
+        if (matches) {
+          // Keep checking other representations for an Off flag after finding a URL.
+          if (isOffTextTrack(node.value as NetflixCaptionTrack)) throw new Error('track')
+          url ??= subtitleUrlFromTrack(node.value)
+        }
+        const keyedCatalogue = scope !== 'foreign' && (Object.hasOwn(properties, watchId) || Object.hasOwn(properties, sessionId))
+        for (const [name, descriptor] of Object.entries(properties)) {
+          if (!('value' in descriptor) || ['parentNode', 'ownerDocument', 'window', 'document'].includes(name)) continue
+          let childScope = scope
+          if (keyedCatalogue) childScope = name === watchId || name === sessionId ? 'current' : 'unscoped'
+          visit(descriptor.value, childScope)
+        }
+      }
+      return complete
+    }
+
+    const sharedComplete = scan(shared, 'shared', 'unscoped')
+    let internal: unknown
+    try { internal = player.getInternalPlayer?.() } catch { /* The public player may still have a catalogue. */ }
+    // When the shared scan hit its limit, require an explicit title/session
+    // identifier even on the player side of the graph.
+    scan([player, internal], 'player', sharedComplete ? 'current' : 'unscoped')
+    return url
+  }
 
   type CaptionPlayer = {
     getCurrentTime(): number
+    getInternalPlayer?(): unknown
     getTextTrack?(): NetflixCaptionTrack | string | null | undefined
     getTimedTextTrack?(): NetflixCaptionTrack | string | null | undefined
     getTextTrackList?(): NetflixCaptionTrack[]
@@ -275,13 +300,17 @@ export const executeNetflixPageApi = (
     if (!id) throw new Error('track')
     // The selected-track API can return only a reference; delivery URLs live in
     // the complete catalog. Match by identity, never silently pick a language.
-    const candidates = tracks.filter(track => matchesTrackIds(track, wantedIds) && !isOffTextTrack(track))
-    if (typeof selected !== 'string' && candidates.length === 0 && tracks.some(track => matchesTrackIds(track, wantedIds) && isOffTextTrack(track))) {
-      throw new Error('track')
-    }
-    const url = (typeof selected === 'object' ? subtitleUrlFromTrack(selected) : null)
+    const candidates = tracks.filter(track => matchesTrackIds(track, wantedIds))
+    if (candidates.some(isOffTextTrack)) throw new Error('track')
+    const aliases = [...new Set([...wantedIds, ...candidates.flatMap(trackIds)])]
+    const publicUrl = (typeof selected === 'object' ? subtitleUrlFromTrack(selected) : null)
       ?? candidates.map(subtitleUrlFromTrack).find(Boolean)
-      ?? findInternalTrackUrl([page.netflix?.player?.MediaSession, player, page.netflix?.player], wantedIds)
+    // String selections have no flags. Check their other representations even
+    // when the public catalogue already provides a delivery URL.
+    const internalUrl = typeof selected === 'string' || !publicUrl
+      ? findInternalTrackUrl(player, [page.netflix?.player?.MediaSession, page.netflix?.player], aliases, watchId, sessionId)
+      : null
+    const url = publicUrl ?? internalUrl
     if (!url) throw new Error('document')
     const currentMs = player.getCurrentTime()
     if (!Number.isFinite(currentMs)) throw new Error('player')

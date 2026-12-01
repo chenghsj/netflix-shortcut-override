@@ -1,11 +1,12 @@
 import { findVideo } from './dom-utils'
+import { SEEK_CONFIRMATION_MS, SubtitleSeekHistory } from './subtitle-seek-history'
 import { normalizeNetflixTimedText } from '@/shared/netflix-subtitles'
 import { subtitleTimings, subtitleTarget, type SubtitleTiming, SUBTITLE_NAVIGATION_FAILURE_COPY, type SubtitleNavigationFailureCode, SUBTITLE_NAVIGATION_COPY, type SubtitleNavigationAction } from '@/shared/subtitle-navigation'
 import { resolveLocalePreference } from '@/shared/browser-locale'
-import type { ShortcutSettings } from '@/shared/shortcut-types'
+import type { Locale, ShortcutSettings } from '@/shared/shortcut-types'
 import type { NetflixPlaybackSession } from './netflix-playback-session'
 import type { ShortcutRequest } from './shortcuts/shortcut-command-types'
-import { getHintManager, type HintManager, type HintRequest } from './hints/hint-manager'
+import { getHintManager, type HintRequest } from './hints/hint-manager'
 import { CAPTION_REQUEST_EVENT, CAPTION_RESPONSE_EVENT, readCaptionEvent } from '@/shared/netflix-caption-events'
 import { getBrowserCapabilities } from '@/shared/browser-capabilities'
 import { sendNetflixApi } from './netflix-api-client'
@@ -70,106 +71,238 @@ function fetchCaption(url: string, watchId: string, signal: AbortSignal): Promis
   })
 }
 
+type NavigationAction = Exclude<SubtitleNavigationAction, 'playback'>
+type NavigationCommand = { action: NavigationAction; request?: ShortcutRequest }
+type TrackTimings = { key: string; timings: SubtitleTiming[] }
+type NavigationTrack = {
+  key: string
+  controller: AbortController
+  history: SubtitleSeekHistory
+}
+type NavigationContext = {
+  doc: Document
+  video: HTMLVideoElement | null
+  watchPath: string
+  controller: AbortController
+  commands: Set<NavigationCommand>
+  lastScheduled?: Promise<{ finished: Promise<void> } | undefined>
+  lastExecution?: Promise<void>
+  track?: NavigationTrack
+  lastSeekHistory?: SubtitleSeekHistory
+  expectingPlay: boolean
+}
+
+async function downloadTimings(metadata: Metadata, doc: Document, locale: Locale, signal: AbortSignal) {
+  const manager = getHintManager(doc)
+  const loading: HintRequest = { type: 'text', label: SUBTITLE_NAVIGATION_COPY[locale].loading, durationMs: null, loading: true }
+  manager.show(loading)
+  try {
+    const response = await fetchCaption(metadata.url, metadata.watchId, signal)
+    let timings: SubtitleTiming[]
+    try { timings = subtitleTimings(normalizeNetflixTimedText(response.text ?? '')) }
+    catch { throw new SubtitleNavigationFailure('parse') }
+    if (!timings.length) throw new SubtitleNavigationFailure('parse')
+    return timings
+  } finally {
+    manager.dismiss(loading)
+  }
+}
+
 export function createSubtitleNavigation(getSettings: () => ShortcutSettings, session: NetflixPlaybackSession, onSeek: (request?: ShortcutRequest) => void) {
-  let cache: { key: string; timings: SubtitleTiming[] } | null = null
-  let busy = false
-  let token = 0
-  let pending: AbortController | null = null
-  let pendingAction: Exclude<SubtitleNavigationAction, 'playback'> | null = null
-  const cancel = () => { token++; pending?.abort() }
+  const timingCache = new WeakMap<HTMLVideoElement | Document, TrackTimings>()
+  let current: NavigationContext | null = null
+  let idleTimer: number | undefined
+  let stopObserving: (() => void) | undefined
+
+  const cancel = () => {
+    window.clearTimeout(idleTimer)
+    stopObserving?.()
+    stopObserving = undefined
+    current?.controller.abort()
+    current?.track?.controller.abort()
+    current = null
+  }
+  const isCurrent = (context: NavigationContext) => current === context &&
+    context.watchPath === document.location.pathname && context.doc.defaultView?.closed !== true &&
+    context.video === findVideo(context.doc)
+
+  const observePlayback = (context: NavigationContext, targets: EventTarget[], owner?: Window | null) => {
+    const { doc } = context
+    const onPlaybackChange = (event: Event) => {
+      if (event.target !== context.video && event.target !== findVideo(doc)) return
+      if (event.type === 'play' && context.expectingPlay && event.target === context.video) {
+        context.expectingPlay = false
+        return
+      }
+      if ((event.type === 'seeking' || event.type === 'seeked') && context.video && event.target === context.video) {
+        // A track can change before the video reports the last issued seek.
+        const ownSeek = context.lastSeekHistory?.consumeSeekEvent(event.type, context.video.currentTime * 1000)
+        // A manual seek cancels on seeking. Its later completion can arrive
+        // after the user has already pressed a new subtitle shortcut.
+        if (ownSeek || event.type === 'seeked') return
+      }
+      cancel()
+    }
+    // The PiP window has its own DOM realm. Remove listeners explicitly
+    // instead of passing the source window's AbortSignal to its EventTargets.
+    const cleanups: (() => void)[] = []
+    const listen = (target: EventTarget, type: string, listener: EventListener) => {
+      target.addEventListener(type, listener, true)
+      cleanups.push(() => target.removeEventListener(type, listener, true))
+    }
+    const mediaEvents = ['play', 'pause', 'seeking', 'seeked', 'emptied']
+    if (owner) listen(owner, 'pagehide', cancel)
+    for (const target of targets) {
+      for (const type of mediaEvents) listen(target, type, onPlaybackChange)
+    }
+    return () => cleanups.forEach(remove => remove())
+  }
+
+  const enabled = (context: NavigationContext, command: NavigationCommand) => {
+    const settings = getSettings()
+    return isCurrent(context) && context.commands.has(command) && settings.enabled &&
+      settings.subtitleNavigation.enabled && settings.subtitleNavigation.bindings[command.action].enabled
+  }
+
+  const showFailure = (doc: Document, error: unknown) => {
+    const failure = error instanceof SubtitleNavigationFailure ? error : null
+    const locale = resolveLocalePreference(getSettings().locale)
+    const label = SUBTITLE_NAVIGATION_FAILURE_COPY[locale][failure?.code ?? 'download']
+    getHintManager(doc).show({ type: 'text', label: failure?.diagnostic ? `${label} (${failure.diagnostic})` : label })
+  }
+
+  const executeCommand = async (context: NavigationContext, command: NavigationCommand, track: NavigationTrack, metadata: Metadata) => {
+    const { action, request } = command
+    const { doc, video } = context
+    const { history, controller: { signal } } = track
+    if (signal.aborted || !enabled(context, command)) return
+    const owner = video ?? doc
+    let cached = timingCache.get(owner)
+    if (cached?.key !== track.key) {
+      const locale = resolveLocalePreference(getSettings().locale)
+      const timings = await downloadTimings(metadata, doc, locale, signal)
+      if (signal.aborted || !isCurrent(context)) return
+      cached = { key: track.key, timings }
+      timingCache.set(owner, cached)
+    }
+    const latest = await requestCaptionMetadata(signal)
+    if (signal.aborted || !enabled(context, command)) return
+    if (latest.key !== track.key) return track.controller.abort()
+    const rate = video && !video.paused ? video.playbackRate : 0
+    const position = history.navigationPosition(latest.currentMs, rate)
+    const target = subtitleTarget(cached.timings, position, action)
+    if (target === null) return
+
+    history.record(latest.currentMs, target)
+    context.lastSeekHistory = history
+    onSeek(request)
+    const result = await session.seekTo(target)
+    if (signal.aborted || !isCurrent(context)) return
+    if (result.failureLabel) throw new SubtitleNavigationFailure('seek')
+    if (action !== 'replay' || !video || !enabled(context, command)) return
+
+    // A seek reply can arrive after a track change or a manual playback action.
+    const afterSeek = await requestCaptionMetadata(signal)
+    if (signal.aborted || !enabled(context, command)) return
+    if (afterSeek.key !== track.key) return track.controller.abort()
+    context.expectingPlay = video.paused
+    const played = await session.play(video)
+    if (played.failureLabel) throw new SubtitleNavigationFailure('seek')
+  }
+
+  const finishQueue = (context: NavigationContext) => {
+    if (current !== context || context.commands.size) return
+    context.lastScheduled = undefined
+    context.lastExecution = undefined
+    const { video, track } = context
+    if (!video || !track || track.history.lastTargetMs === undefined || track.controller.signal.aborted || !isCurrent(context)) {
+      cancel()
+      return
+    }
+
+    stopObserving?.()
+    stopObserving = observePlayback(context, [video])
+    idleTimer = window.setTimeout(() => {
+      if (!track.history.isPausedAtTarget(video)) cancel()
+    }, SEEK_CONFIRMATION_MS)
+  }
+
+  const enqueue = (context: NavigationContext, command: NavigationCommand, metadata: Metadata) => {
+    if (!context.track || context.track.key !== metadata.key || context.track.controller.signal.aborted) {
+      context.track?.controller.abort()
+      context.track = { key: metadata.key, controller: new AbortController(), history: new SubtitleSeekHistory() }
+    }
+    const track = context.track
+    const run = async () => {
+      try {
+        await executeCommand(context, command, track, metadata)
+      } catch (error) {
+        if (!track.controller.signal.aborted && isCurrent(context)) {
+          showFailure(context.doc, error)
+          track.controller.abort()
+        }
+      }
+    }
+    // An old download can be aborted immediately. A seek already sent to the
+    // player must settle before the next command sends another seek.
+    context.lastExecution = context.lastExecution ? context.lastExecution.then(run) : run()
+    return context.lastExecution
+  }
+
+  // Read the track at keydown. Schedule presses in receipt order even if the
+  // bridge replies out of order. Admitting a new track aborts the old download.
+  const scheduleCommand = async (context: NavigationContext, command: NavigationCommand) => {
+    const previous = context.lastScheduled
+    let selected: Metadata | SubtitleNavigationFailure
+    try {
+      selected = await requestCaptionMetadata(context.controller.signal)
+    } catch (error) {
+      selected = error instanceof SubtitleNavigationFailure ? error : new SubtitleNavigationFailure('bridge')
+    }
+    if (previous) await previous
+    if (!enabled(context, command)) return
+    if (selected instanceof SubtitleNavigationFailure) {
+      context.track?.controller.abort()
+      showFailure(context.doc, selected)
+      return
+    }
+    return { finished: enqueue(context, command, selected) }
+  }
+
   return {
     cancel,
-    updateSettings(nextSettings: ShortcutSettings) {
-      if (!nextSettings.enabled || !nextSettings.subtitleNavigation.enabled ||
-        (pendingAction && !nextSettings.subtitleNavigation.bindings[pendingAction].enabled)) cancel()
+    updateSettings(settings: ShortcutSettings) {
+      if (!settings.enabled || !settings.subtitleNavigation.enabled) return cancel()
+      if (!current?.commands.size) return
+      for (const command of current.commands) {
+        if (!settings.subtitleNavigation.bindings[command.action].enabled) current.commands.delete(command)
+      }
+      if (!current.commands.size) cancel()
     },
-    async execute(action: Exclude<SubtitleNavigationAction, 'playback'>, targetDoc: Document, request?: ShortcutRequest) {
-      if (busy) return
-      busy = true
-      pendingAction = action
-      const currentToken = ++token
-      pending = new AbortController()
-      const signal = pending.signal
-      const targetWindow = targetDoc.defaultView
-      // A late response must not act on the source video after its PiP closes.
-      targetWindow?.addEventListener('pagehide', cancel, { once: true })
-      const locale = resolveLocalePreference(getSettings().locale)
-      let loadingFeedback: { manager: HintManager; request: HintRequest } | null = null
-      const dismissLoading = () => {
-        if (!loadingFeedback) return
-        loadingFeedback.manager.dismiss(loadingFeedback.request)
-        loadingFeedback = null
-      }
-      const hint = (label: string) => getHintManager(targetDoc).show({ type: 'text', label })
-      const active = () => {
-        const settings = getSettings()
-        return currentToken === token && targetWindow?.closed !== true && settings.enabled && settings.subtitleNavigation.enabled && settings.subtitleNavigation.bindings[action].enabled
-      }
-      const videoAtStart = findVideo(targetDoc)
-      // Native media events don't bubble. Capture them on the documents so
-      // replacement videos and the PiP source-video fallback remain covered.
-      const playbackDocuments = targetDoc === document ? [targetDoc] : [targetDoc, document]
-      const onPlaybackChange = (event: Event) => {
-        if (event.target === videoAtStart || event.target === findVideo(targetDoc)) cancel()
-      }
-      for (const doc of playbackDocuments) {
-        doc.addEventListener('play', onPlaybackChange, true)
-        doc.addEventListener('pause', onPlaybackChange, true)
-      }
-      const stopObservingPlayback = () => {
-        for (const doc of playbackDocuments) {
-          doc.removeEventListener('play', onPlaybackChange, true)
-          doc.removeEventListener('pause', onPlaybackChange, true)
+    async execute(action: NavigationAction, doc: Document, request?: ShortcutRequest): Promise<void> {
+      window.clearTimeout(idleTimer)
+      if (!current || current.doc !== doc || !isCurrent(current)) {
+        cancel()
+        current = {
+          doc, video: findVideo(doc), watchPath: document.location.pathname, controller: new AbortController(),
+          commands: new Set(), expectingPlay: false,
         }
       }
+      const context = current
+      if (!context.commands.size) {
+        stopObserving?.()
+        stopObserving = observePlayback(context, doc === document ? [doc] : [doc, document], doc.defaultView)
+      }
+      const command = { action, request }
+      context.commands.add(command)
+
+      const scheduled = scheduleCommand(context, command)
+      context.lastScheduled = scheduled
       try {
-        const metadata = await requestCaptionMetadata(signal)
-        if (!active()) return
-        if (cache?.key !== metadata.key) {
-          cache = null
-          const manager = getHintManager(targetDoc)
-          const request: HintRequest = { type: 'text', label: SUBTITLE_NAVIGATION_COPY[locale].loading, durationMs: null, loading: true }
-          loadingFeedback = { manager, request }
-          manager.show(request)
-          const response = await fetchCaption(metadata.url, metadata.watchId, signal)
-          dismissLoading()
-          let timings: SubtitleTiming[]
-          try { timings = subtitleTimings(normalizeNetflixTimedText(response.text ?? '')) }
-          catch { throw new SubtitleNavigationFailure('parse') }
-          if (!timings.length) throw new SubtitleNavigationFailure('parse')
-          if (!active()) return
-          cache = { key: metadata.key, timings }
-        }
-        const latest = await requestCaptionMetadata(signal)
-        if (!active() || latest.key !== metadata.key) return
-        const target = subtitleTarget(cache.timings, latest.currentMs, action)
-        if (target === null) return
-        onSeek(request)
-        const result = await session.seekTo(target)
-        if (!active()) return
-        if (result.failureLabel) throw new SubtitleNavigationFailure('seek')
-        if (action === 'replay') {
-          const check = await requestCaptionMetadata(signal)
-          if (!active() || check.key !== metadata.key) return
-          const video = findVideo(targetDoc)
-          if (!video) return
-          // The replay's own play event must not cancel its completion.
-          stopObservingPlayback()
-          const played = await session.play(video)
-          if (played.failureLabel) throw new SubtitleNavigationFailure('seek')
-        }
-      } catch (error) {
-        if (active()) {
-          const label = SUBTITLE_NAVIGATION_FAILURE_COPY[locale][error instanceof SubtitleNavigationFailure ? error.code : 'download']
-          hint(error instanceof SubtitleNavigationFailure && error.diagnostic ? `${label} (${error.diagnostic})` : label)
-        }
+        const job = await scheduled
+        await job?.finished
       } finally {
-        dismissLoading()
-        stopObservingPlayback()
-        targetWindow?.removeEventListener('pagehide', cancel)
-        busy = false
-        pending = null
-        pendingAction = null
+        if (context.commands.delete(command)) finishQueue(context)
       }
     },
   }

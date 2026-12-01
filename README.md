@@ -192,7 +192,7 @@ Subtitle navigation is **off by default**:
 
 If website access is denied, the feature stays off. Turn it on again to retry. These shortcuts also work in the extension-managed Picture-in-Picture window on Chrome and Edge.
 
-Timings load on demand for the selected video and subtitle track. The first jump may show a loading hint; changing the episode or subtitle track loads its timings again. The feature follows your selected subtitles without changing their language.
+Timings load on demand for the current episode and selected subtitle track. While the loading hint is visible, each separate press of `A` or `D` counts. Adjusting the volume keeps those presses queued. Dragging the timeline cancels them. After switching subtitle languages in Netflix, your next press uses the new track.
 
 ## Picture-in-Picture
 

@@ -1,5 +1,6 @@
 import {
   HINT_IDS,
+  LOADING_HINT_ID,
   TEXT_HINT_LABEL_ID,
   HOLD_SPEED_HINT_ID,
   POSITION_HINT_LABEL_ID,
@@ -47,6 +48,8 @@ export {
 
 class DocumentHintManager implements HintManager {
   private root: HTMLElement | null = null
+  private loadingRoot: HTMLElement | null = null
+  private loadingRequest: HintRequest | null = null
   private holdSpeedRoot: HTMLElement | null = null
   private timer: number | null = null
   private generation = 0
@@ -64,6 +67,15 @@ class DocumentHintManager implements HintManager {
 
   show(request: HintRequest): void {
     this.attachResizeListener()
+    if (request.type === 'text' && request.loading && request.durationMs === null) {
+      this.loadingRequest = request
+      renderTextHint({
+        ...this.rendererContext,
+        getRoot: () => this.loadingRoot,
+        createRoot: (id, styles) => this.loadingRoot = this.createIndependentRoot(id, styles),
+      }, request)
+      return
+    }
     if (request.type === 'holdSpeed') {
       renderHoldSpeedHint(this.holdSpeedRendererContext, request)
       return
@@ -99,6 +111,12 @@ class DocumentHintManager implements HintManager {
   }
 
   dismiss(request: HintRequest): void {
+    if (this.loadingRequest === request) {
+      this.loadingRoot?.remove()
+      this.loadingRoot = null
+      this.loadingRequest = null
+      return
+    }
     // A completed operation must not dismiss feedback from a newer action.
     if (this.activeRequest !== request) return
     this.clearTimer()
@@ -119,6 +137,8 @@ class DocumentHintManager implements HintManager {
 
   hide(): void {
     this.clearTimer()
+    this.loadingRequest = null
+    this.loadingRoot = null
     this.activeRequest = null
     this.seekSeries = null
     this.root?.style.setProperty('opacity', '0')
@@ -154,7 +174,7 @@ class DocumentHintManager implements HintManager {
       renderDoc: this.renderDoc,
       responsive: this.responsive,
       getRoot: () => this.holdSpeedRoot,
-      createRoot: (id, styles) => this.createHoldSpeedRoot(id, styles),
+      createRoot: (id, styles) => this.holdSpeedRoot = this.createIndependentRoot(id, styles),
       scheduleExit: (delay, callback) => this.scheduleExit(delay, callback),
     }
   }
@@ -174,6 +194,7 @@ class DocumentHintManager implements HintManager {
 
   private updateScale(): void {
     if (!this.responsive) return
+    if (this.loadingRoot) updateHintScale(this.loadingRoot, this.renderDoc, true)
     if (this.root) updateHintScale(this.root, this.renderDoc, true)
     if (this.holdSpeedRoot) updateHintScale(this.holdSpeedRoot, this.renderDoc, true)
   }
@@ -256,7 +277,7 @@ class DocumentHintManager implements HintManager {
     let root: HTMLElement | null = null
 
     for (const hintId of HINT_IDS) {
-      if (hintId === HOLD_SPEED_HINT_ID) continue
+      if (hintId === HOLD_SPEED_HINT_ID || hintId === LOADING_HINT_ID) continue
       for (const node of this.renderDoc.querySelectorAll<HTMLElement>(`[id="${hintId}"]`)) {
         if (hintId === id && root === null) {
           root = node
@@ -279,12 +300,12 @@ class DocumentHintManager implements HintManager {
     return root
   }
 
-  private createHoldSpeedRoot(id: string, styles: StyleMap): HTMLElement {
+  private createIndependentRoot(id: string, styles: StyleMap): HTMLElement {
     const host = getHintRenderHost(this.renderDoc)
     let root: HTMLElement | null = null
 
     for (const node of this.renderDoc.querySelectorAll<HTMLElement>(
-      `[id="${HOLD_SPEED_HINT_ID}"]`
+      `[id="${id}"]`
     )) {
       if (root === null) {
         root = node
@@ -299,7 +320,6 @@ class DocumentHintManager implements HintManager {
     Object.assign(root.style, styles)
     updateHintScale(root, this.renderDoc, this.responsive)
     if (root.parentElement !== host) host.appendChild(root)
-    this.holdSpeedRoot = root
     return root
   }
 }

@@ -47,6 +47,7 @@ type PipManagerOptions = PipKeyboardHandlers & {
   settings?: ShortcutSettings
   onSettingsChange?: (settings: ShortcutSettings) => void
   onUserSeek?: () => void
+  onScrubStart?: () => void
 }
 
 const getDocumentPictureInPicture = (sourceWindow: Window): DocumentPictureInPictureApi | null => {
@@ -77,6 +78,7 @@ export class PipManager {
   private readonly commands: PipManagerOptions['commands']
   private readonly onSettingsChange: PipManagerOptions['onSettingsChange']
   private readonly onUserSeek: PipManagerOptions['onUserSeek']
+  private readonly onScrubStart: PipManagerOptions['onScrubStart']
   private settings: ShortcutSettings
   private pipWindow: Window | null = null
 
@@ -98,6 +100,7 @@ export class PipManager {
     this.keyboardHandlers = { onKeydown, onKeyup, onBlur, onClick }
     this.onSettingsChange = options.onSettingsChange
     this.onUserSeek = options.onUserSeek
+    this.onScrubStart = options.onScrubStart
     this.settings = options.settings ?? DEFAULT_SETTINGS
   }
 
@@ -177,6 +180,7 @@ export class PipManager {
           commands: this.commands,
           settings: this.settings,
           onSettingsChange: this.onSettingsChange,
+          onScrubStart: this.onScrubStart,
           onUserSeek: () => {
             this.onUserSeek?.()
             this.recordUserSeek()

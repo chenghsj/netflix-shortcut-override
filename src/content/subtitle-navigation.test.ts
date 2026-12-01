@@ -1,8 +1,9 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createSubtitleNavigation, requestCaptionMetadata } from './subtitle-navigation'
 import { createNetflixPlaybackSession } from './netflix-playback-session'
 import { getHintManager } from './hints/hint-manager'
 import { DEFAULT_SETTINGS } from '@/shared/shortcut-settings'
+import type { SubtitleNavigationAction } from '@/shared/shortcut-types'
 
 const metadata = { key: '123:player:en', watchId: '123', url: 'https://a.nflxvideo.net/sub.vtt', currentMs: 3500 }
 afterEach(() => { getHintManager(document).destroy(); vi.restoreAllMocks() })
@@ -79,7 +80,7 @@ it('gets subtitle metadata in Firefox without a page bridge', async () => {
       await subtitleNavigation.execute('next', document)
       expect(seek).toHaveBeenLastCalledWith(6000)
       await subtitleNavigation.execute('previous', document)
-      expect(seek).toHaveBeenLastCalledWith(1000)
+      expect(seek).toHaveBeenLastCalledWith(3000)
       expect(play).not.toHaveBeenCalled()
       await subtitleNavigation.execute('replay', document)
       expect(seek).toHaveBeenLastCalledWith(3000)
@@ -126,7 +127,7 @@ it('fetches once per track, preserves navigation state, and explicitly plays onl
     expect(seek).toHaveBeenLastCalledWith(6000)
     expect(play).not.toHaveBeenCalled()
     await subtitleNavigation.execute('replay', document)
-    expect(seek).toHaveBeenLastCalledWith(3000)
+    expect(seek).toHaveBeenLastCalledWith(6000)
     expect(play).toHaveBeenCalledWith(video)
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(onSeek).toHaveBeenCalledTimes(2)
@@ -179,6 +180,7 @@ it('ends a stalled subtitle delivery with an actionable timeout and allows retry
 const captionText = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne\n\n00:00:03.000 --> 00:00:04.000\nTwo\n\n00:00:06.000 --> 00:00:07.000\nTwo'
 
 function pendingSubtitleNavigation(currentMs = metadata.currentMs) {
+  const clock = { ...metadata, currentMs }
   const settings = structuredClone(DEFAULT_SETTINGS)
   settings.subtitleNavigation.enabled = true
   settings.subtitleNavigation.bindings.replay = { enabled: true, key: { ...DEFAULT_SETTINGS.bindings.skipIntro.key } }
@@ -191,16 +193,247 @@ function pendingSubtitleNavigation(currentMs = metadata.currentMs) {
     video.dispatchEvent(new Event('play'))
     return success
   })
-  let finish!: (value: { text: string }) => void
-  const fetch = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(() => new Promise(resolve => { finish = resolve }) as never)
-  const respond = (event: Event) => window.dispatchEvent(new CustomEvent('shortcut-override:caption-response', { detail: JSON.stringify({ source: 'shortcut-override', id: JSON.parse((event as CustomEvent<string>).detail).id, metadata: { ...metadata, currentMs } }) }))
+  const downloads: Array<(value: { text: string }) => void> = []
+  const fetch = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(() => new Promise(resolve => downloads.push(resolve)) as never)
+  const respond = (event: Event) => window.dispatchEvent(new CustomEvent('shortcut-override:caption-response', { detail: JSON.stringify({ source: 'shortcut-override', id: JSON.parse((event as CustomEvent<string>).detail).id, metadata: clock }) }))
   window.addEventListener('shortcut-override:caption-request', respond)
   const subtitleNavigation = createSubtitleNavigation(() => settings, session, vi.fn())
-  return { settings, video, seek, play, fetch, subtitleNavigation,
-    deliver: () => finish({ text: captionText }),
+  const press = (action: Exclude<SubtitleNavigationAction, 'playback'>) => subtitleNavigation.execute(action, document)
+  const waitForDownload = () => vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+  return { settings, video, seek, play, fetch, subtitleNavigation, clock, press, waitForDownload,
+    deliver: (text = captionText, index = downloads.length - 1) => downloads[index]({ text }),
     cleanup: () => { subtitleNavigation.cancel(); window.removeEventListener('shortcut-override:caption-request', respond); video.remove() },
   }
 }
+
+it('applies consecutive and reversed presses in order across a single download and a delayed clock', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const first = fixture.press('next')
+  await fixture.waitForDownload()
+  const second = fixture.press('next')
+  const third = fixture.press('previous')
+  fixture.deliver()
+  await Promise.all([first, second, third])
+  expect(fixture.seek.mock.calls).toEqual([[1000], [3000], [1000]])
+  // The transport accepted the last request but the player still reports the original time.
+  await fixture.press('next')
+  expect(fixture.seek).toHaveBeenLastCalledWith(3000)
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  expect(fixture.play).not.toHaveBeenCalled()
+})
+
+it('compensates for a rounded landing only after its own seek and honors a later manual scrub', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const first = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await first
+  fixture.video.currentTime = 0.999
+  fixture.clock.currentMs = 999
+  fixture.video.dispatchEvent(new Event('seeking'))
+  fixture.video.dispatchEvent(new Event('seeked'))
+  await fixture.press('next')
+  expect(fixture.seek).toHaveBeenLastCalledWith(3000)
+  fixture.video.currentTime = 5.98
+  fixture.clock.currentMs = 5980
+  fixture.video.dispatchEvent(new Event('seeking'))
+  await fixture.press('next')
+  expect(fixture.seek).toHaveBeenLastCalledWith(6000)
+})
+
+it('discards replay and queued presses on a manual scrub during download even if the reply still arrives', async () => {
+  const fixture = pendingSubtitleNavigation()
+  onTestFinished(fixture.cleanup)
+  const first = fixture.press('replay')
+  const second = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.clock.currentMs = 9500
+  fixture.video.currentTime = 9.5
+  fixture.video.dispatchEvent(new Event('seeking'))
+  fixture.deliver()
+  await Promise.all([first, second])
+  expect(fixture.seek).not.toHaveBeenCalled()
+  expect(fixture.play).not.toHaveBeenCalled()
+})
+
+it('removes only disabled queued rows, even after re-enabling before delivery', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const first = fixture.press('next')
+  const replay = fixture.press('replay')
+  const next = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.settings.subtitleNavigation.bindings.replay.enabled = false
+  fixture.subtitleNavigation.updateSettings(fixture.settings)
+  fixture.settings.subtitleNavigation.bindings.replay.enabled = true
+  fixture.subtitleNavigation.updateSettings(fixture.settings)
+  fixture.deliver()
+  await Promise.all([first, replay, next])
+  expect(fixture.seek.mock.calls).toEqual([[1000], [3000]])
+  expect(fixture.play).not.toHaveBeenCalled()
+})
+
+it('drops the whole queue when a download finishes for a previous track', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const first = fixture.press('next')
+  const second = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.clock.key = '123:player:fr'
+  fixture.deliver()
+  await Promise.all([first, second])
+  expect(fixture.seek).not.toHaveBeenCalled()
+})
+
+it('starts the newly selected track on the first press while the old download is outstanding', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const english = fixture.press('replay')
+  await fixture.waitForDownload()
+  fixture.clock.key = '123:player:fr'
+  fixture.clock.url = 'https://a.nflxvideo.net/fr.vtt'
+  const french = fixture.press('next')
+  await vi.waitFor(() => expect(fixture.fetch).toHaveBeenCalledWith(expect.objectContaining({ url: fixture.clock.url })))
+  fixture.deliver('WEBVTT\n\n00:00:02.000 --> 00:00:03.000\nBonjour')
+  await french
+  fixture.deliver(captionText, 0)
+  await Promise.all([english, french])
+  expect(fixture.seek.mock.calls).toEqual([[2000]])
+  expect(fixture.play).not.toHaveBeenCalled()
+})
+
+it('preserves a press received after a manual seek began when its completion arrives', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  fixture.video.dispatchEvent(new Event('seeking'))
+  const press = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.video.dispatchEvent(new Event('seeked'))
+  fixture.deliver()
+  await press
+  expect(fixture.seek).toHaveBeenCalledExactlyOnceWith(1000)
+})
+
+it('finishes an issued seek before seeking on a new track and skips the superseded replay', async () => {
+  const fixture = pendingSubtitleNavigation(3500)
+  onTestFinished(fixture.cleanup)
+  let finishSeek!: () => void
+  fixture.seek.mockImplementationOnce(() => new Promise(resolve => {
+    finishSeek = () => resolve({ response: { success: true }, failureLabel: null })
+  }))
+  const replay = fixture.press('replay')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await vi.waitFor(() => expect(fixture.seek).toHaveBeenCalledWith(3000))
+
+  fixture.clock.key = '123:player:fr'
+  fixture.fetch.mockImplementation(() => Promise.resolve({ text: captionText }) as never)
+  const next = fixture.press('next')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(fixture.seek.mock.calls).toEqual([[3000]])
+  fixture.video.currentTime = 3
+  fixture.video.dispatchEvent(new Event('seeking'))
+  fixture.video.dispatchEvent(new Event('seeked'))
+  finishSeek()
+  await Promise.all([replay, next])
+  expect(fixture.seek.mock.calls).toEqual([[3000], [6000]])
+  expect(fixture.play).not.toHaveBeenCalled()
+})
+
+it('preserves press order when the second track lookup replies first', async () => {
+  const fixture = pendingSubtitleNavigation(3500)
+  onTestFinished(fixture.cleanup)
+  let replyToFirst!: () => void
+  window.addEventListener('shortcut-override:caption-request', event => {
+    event.stopImmediatePropagation()
+    const { id } = JSON.parse((event as CustomEvent<string>).detail)
+    const detail = JSON.stringify({ source: 'shortcut-override', id, metadata: fixture.clock })
+    replyToFirst = () => window.dispatchEvent(new CustomEvent('shortcut-override:caption-response', { detail }))
+  }, { capture: true, once: true })
+  const first = fixture.press('next')
+  const second = fixture.press('previous')
+  await Promise.resolve()
+  expect(fixture.fetch).not.toHaveBeenCalled()
+  replyToFirst()
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await Promise.all([first, second])
+  expect(fixture.seek.mock.calls).toEqual([[6000], [3000]])
+})
+
+it('uses real playback when it reaches the original position after a confirmed backward seek', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  const fixture = pendingSubtitleNavigation(3350)
+  onTestFinished(fixture.cleanup)
+  Object.defineProperty(fixture.video, 'paused', { configurable: true, value: false })
+  const previous = fixture.press('previous')
+  await fixture.waitForDownload()
+  fixture.deliver('WEBVTT\n\n00:00:03.100 --> 00:00:03.300\nOne\n\n00:00:03.300 --> 00:00:03.600\nTwo\n\n00:00:03.600 --> 00:00:04.000\nThree')
+  await previous
+  fixture.video.currentTime = 3.1
+  fixture.video.dispatchEvent(new Event('seeked'))
+  await vi.advanceTimersByTimeAsync(250)
+  fixture.video.currentTime = 3.35
+  await fixture.press('next')
+  expect(fixture.seek.mock.calls).toEqual([[3100], [3600]])
+})
+
+it('uses elapsed playback after landing, even within the rapid-press window', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  Object.defineProperty(fixture.video, 'paused', { configurable: true, value: false })
+  const first = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await first
+  fixture.video.currentTime = 1
+  fixture.video.dispatchEvent(new Event('seeked'))
+  await vi.advanceTimersByTimeAsync(2100)
+  fixture.clock.currentMs = 3100
+  await fixture.press('next')
+  expect(fixture.seek.mock.calls).toEqual([[1000], [6000]])
+})
+
+it('discards the remaining presses on a rejected seek and retries from the player clock', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  fixture.seek.mockResolvedValueOnce({ response: { success: false }, failureLabel: 'seek failed' })
+  const first = fixture.press('next')
+  const second = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await Promise.all([first, second])
+  expect(fixture.seek.mock.calls).toEqual([[1000]])
+  await fixture.press('next')
+  expect(fixture.seek.mock.calls).toEqual([[1000], [1000]])
+})
+
+it('cancels replay when a manual scrub supersedes its own seek before the reply', async () => {
+  const fixture = pendingSubtitleNavigation()
+  onTestFinished(fixture.cleanup)
+  let confirm!: () => void
+  fixture.seek.mockImplementation(target => new Promise(resolve => {
+    fixture.video.currentTime = target / 1000
+    fixture.video.dispatchEvent(new Event('seeking'))
+    fixture.video.dispatchEvent(new Event('seeked'))
+    confirm = () => resolve({ response: { success: true }, failureLabel: null })
+  }))
+  const replay = fixture.press('replay')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await vi.waitFor(() => expect(confirm).toBeTypeOf('function'))
+  fixture.video.currentTime = 9.5
+  fixture.video.dispatchEvent(new Event('seeking'))
+  confirm()
+  await replay
+  expect(fixture.seek).toHaveBeenCalledExactlyOnceWith(3000)
+  expect(fixture.play).not.toHaveBeenCalled()
+})
 
 it.each(['pause', 'play'])('cancels pending replay on a native video %s event and allows retry', async event => {
   const fixture = pendingSubtitleNavigation()
@@ -324,12 +557,12 @@ it('shows a loading hint during delivery and no hint at the subtitle boundary', 
   try {
     const request = fixture.subtitleNavigation.execute('previous', document)
     await Promise.resolve()
-    expect(document.getElementById('shortcut-override-text-hint-label')).toHaveTextContent('Loading subtitles…')
+    expect(document.getElementById('shortcut-override-loading-hint-label')).toHaveTextContent('Loading subtitles…')
     fixture.deliver()
     await request
     expect(fixture.seek).not.toHaveBeenCalled()
     expect(showHint).toHaveBeenCalledExactlyOnceWith({ type: 'text', label: 'Loading subtitles…', durationMs: null, loading: true })
-    expect(document.getElementById('shortcut-override-text-hint')).toBeNull()
+    expect(document.getElementById('shortcut-override-loading-hint')).toBeNull()
   } finally { fixture.cleanup() }
 })
 
@@ -339,13 +572,13 @@ it('keeps loading feedback visible beyond two seconds until delivery finishes', 
   try {
     const request = fixture.subtitleNavigation.execute('next', document)
     await vi.advanceTimersByTimeAsync(8000)
-    const label = document.getElementById('shortcut-override-text-hint-label')
+    const label = document.getElementById('shortcut-override-loading-hint-label')
     expect(label).toHaveTextContent('Loading subtitles…')
     expect(label?.style.opacity).toBe('1')
     expect(label?.querySelector('[data-hint-loading]')).toBeInTheDocument()
     fixture.deliver()
     await request
-    expect(document.getElementById('shortcut-override-text-hint')).toBeNull()
+    expect(document.getElementById('shortcut-override-loading-hint')).toBeNull()
     expect(fixture.seek).toHaveBeenCalledWith(6000)
   } finally { fixture.cleanup(); vi.useRealTimers() }
 })

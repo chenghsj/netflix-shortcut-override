@@ -10,6 +10,7 @@ type PipTimelineControllerOptions = {
   currentTimeLabel: HTMLElement
   durationLabel: HTMLElement
   seekTo: (milliseconds: number, isCurrent: () => boolean) => Promise<PlaybackCommandResult>
+  onScrubStart?: () => void
   onReveal: () => void
   onError: (message: string) => void
 }
@@ -60,6 +61,7 @@ class PipTimelineController {
       this.listen(video, type, () => this.syncFromVideo())
     }
     this.listen(timeline, 'pointerdown', () => {
+      this.options.onScrubStart?.()
       this.requestId += 1
       this.clearPendingSeek()
       this.dragging = true
@@ -68,6 +70,7 @@ class PipTimelineController {
       this.options.onReveal()
     })
     this.listen(timeline, 'input', () => {
+      if (!this.dragging) this.options.onScrubStart?.()
       this.pendingCommit = true
       this.dragging = true
       timeline.dataset.dragging = 'true'

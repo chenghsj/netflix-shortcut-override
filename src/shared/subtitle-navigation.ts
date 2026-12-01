@@ -216,10 +216,7 @@ export function subtitleTimings(input: string): SubtitleTiming[] {
 
 export function subtitleTarget(timings: readonly SubtitleTiming[], currentMs: number, action: Exclude<SubtitleNavigationAction, 'playback'>): number | null {
   if (!Number.isFinite(currentMs)) return null
-  // Treat a position within 50ms before a start as that cue, allowing for seek
-  // rounding without selecting the same cue again on the next key press.
-  const startToleranceMs = 50
-  const nextIndex = timings.findIndex(cue => cue.startMs > currentMs + startToleranceMs)
+  const nextIndex = timings.findIndex(cue => cue.startMs > currentMs)
   if (action === 'next') return timings[nextIndex]?.startMs ?? null
 
   const currentIndex = nextIndex === -1 ? timings.length - 1 : nextIndex - 1
@@ -229,12 +226,8 @@ export function subtitleTarget(timings: readonly SubtitleTiming[], currentMs: nu
   let latestEnded: SubtitleTiming | undefined
   for (let index = currentIndex; index >= 0; index--) {
     const cue = timings[index]
-    if (cue.startMs > currentMs) continue
     if (cue.endMs > currentMs) return timings[index - 1]?.startMs ?? null
     if (!latestEnded || cue.endMs > latestEnded.endMs) latestEnded = cue
   }
-  // Apply seek-rounding tolerance in a gap after checking actual active cues.
-  const nearStart = timings[currentIndex]
-  if (nearStart && nearStart.startMs > currentMs) return timings[currentIndex - 1]?.startMs ?? null
   return latestEnded?.startMs ?? null
 }

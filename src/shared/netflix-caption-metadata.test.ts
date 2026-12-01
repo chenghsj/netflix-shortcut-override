@@ -3,6 +3,84 @@ import { getCaptionMetadata } from './netflix-caption-metadata'
 import { executeNetflixPageApi } from './netflix-page-api-executor'
 
 afterEach(() => { vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
+
+function installCaptionPlayer(player: object, MediaSession: unknown) {
+  window.history.replaceState(null, '', '/watch/123')
+  const videoPlayer = { getAllPlayerSessionIds: () => ['current'], getVideoPlayerBySessionId: () => player }
+  vi.stubGlobal('netflix', {
+    appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer }) } } },
+    player: { MediaSession },
+  })
+}
+
+it('resolves a reused track ID only for the current episode, including in shared catalogues', () => {
+  const ref = { trackId: 'fr-main' }
+  const current = { ...ref, url: 'https://a.nflxvideo.net/current.xml' }
+  const other = { ...ref, url: 'https://a.nflxvideo.net/previous.xml' }
+  const shared = { unlabelled: [other], sessions: [{ movieId: 111, tracks: [other] }] }
+  const player = {
+    getCurrentTime: () => 3500, getTimedTextTrack: () => ref.trackId,
+    getTimedTextTrackList: () => [ref], getInternalPlayer: () => ({ shared, tracks: player.internalTracks }),
+    internalTracks: [current],
+  }
+  installCaptionPlayer(player, shared)
+  expect(getCaptionMetadata().url).toBe(current.url)
+  player.internalTracks = []
+  expect(() => getCaptionMetadata()).toThrow('document')
+  shared.sessions.push({ movieId: 123, tracks: [current] })
+  expect(getCaptionMetadata().url).toBe(current.url)
+  shared.sessions.length = 0
+  expect(() => getCaptionMetadata()).toThrow('document')
+})
+
+it.each([{ isNoneTrack: true }, { isForcedNarrative: true }])('rejects off tracks returned by string reference (%o)', flag => {
+  const track = { trackId: 'off', ...flag, url: 'https://a.nflxvideo.net/off.xml' }
+  const player = {
+    getCurrentTime: () => 3500, getTextTrack: () => track.trackId,
+    getTextTrackList: () => [{ trackId: track.trackId, url: track.url }],
+    getTimedTextTrackList: () => [track], internalTracks: [track],
+  }
+  installCaptionPlayer(player, {})
+  expect(() => getCaptionMetadata()).toThrow('track')
+  player.getTimedTextTrackList = () => []
+  // Only the internal representation identifies the public URL as an Off track.
+  expect(() => getCaptionMetadata()).toThrow('track')
+  player.getTextTrackList = () => []
+  expect(() => getCaptionMetadata()).toThrow('track')
+})
+
+it('rejects stale sessions and aliases into an unlabelled shared catalogue', () => {
+  const previous = { trackId: 'fr', url: 'https://a.nflxvideo.net/previous.xml' }
+  const current = { trackId: 'fr', url: 'https://a.nflxvideo.net/current.xml' }
+  const shared = { unlabelled: [previous], episodes: { '123': [current] } }
+  const sessions = [{ sessionId: 'previous', tracks: [previous] }, { sessionId: 'current', tracks: [current] }]
+  const player = { getCurrentTime: () => 500, getTextTrack: () => 'fr', getInternalPlayer: () => ({ sessions }) }
+  installCaptionPlayer(player, {})
+  expect(getCaptionMetadata().url).toBe(current.url)
+  sessions.pop()
+  expect(() => getCaptionMetadata()).toThrow('document')
+
+  installCaptionPlayer({ ...player, getInternalPlayer: () => ({ tracks: shared.unlabelled }) }, shared)
+  expect(getCaptionMetadata().url).toBe(current.url)
+  shared.episodes['123'] = []
+  expect(() => getCaptionMetadata()).toThrow('document')
+
+  const keyed = { previous: [previous], current: [current] }
+  const facade = { ...player, getInternalPlayer: () => ({ sessions: keyed }) }
+  installCaptionPlayer(facade, { players: [facade] })
+  expect(getCaptionMetadata().url).toBe(current.url)
+})
+
+it('follows a public ID alias to an internal forced narrative flag', () => {
+  const reference = { trackId: 'public', new_track_id: 'internal', url: 'https://a.nflxvideo.net/forced.xml' }
+  const player = {
+    getCurrentTime: () => 500, getTextTrack: () => 'public', getTextTrackList: () => [reference],
+    getInternalPlayer: () => ({ tracks: [{ id: 'internal', rawTrackType: 'FORCED_NARRATIVE' }] }),
+  }
+  installCaptionPlayer(player, {})
+  expect(() => getCaptionMetadata()).toThrow('track')
+})
+
 it('resolves the selected track reference through the complete subtitle catalogue', () => {
   window.history.replaceState(null, '', '/watch/123')
   const selected = { trackId: 'ja-main', bcp47: 'ja' }

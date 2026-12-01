@@ -426,7 +426,7 @@ describe('content PiP shortcuts', () => {
     }
   })
 
-  it.each(['video', 'control', 'close'])('cancels pending subtitle replay on PiP %s', async target => {
+  it.each(['video', 'control', 'close', 'timeline'])('cancels pending subtitle replay on PiP %s', async target => {
     const { pipWindow, cleanup } = createDocumentPipFixture()
     let finish!: (reply: { text: string }) => void
     vi.mocked(chrome.runtime.sendMessage).mockImplementation((message, callback) => {
@@ -445,10 +445,11 @@ describe('content PiP shortcuts', () => {
     try {
       await saveSettings({ ...DEFAULT_SETTINGS, bindings: { ...DEFAULT_SETTINGS.bindings, skipIntro: { ...DEFAULT_SETTINGS.bindings.skipIntro, enabled: false } }, subtitleNavigation: { ...DEFAULT_SETTINGS.subtitleNavigation, enabled: true, bindings: { ...DEFAULT_SETTINGS.subtitleNavigation.bindings, replay: { enabled: true, key: { ...DEFAULT_SETTINGS.bindings.skipIntro.key } } } } })
       const video = document.createElement('video')
-      let paused = false
+      let paused = target === 'timeline'
       const play = vi.fn(() => { paused = false; return Promise.resolve() })
       const pause = vi.fn(() => { paused = true })
       Object.defineProperties(video, {
+        duration: { configurable: true, value: 60 },
         paused: { configurable: true, get: () => paused },
         play: { configurable: true, value: play },
         pause: { configurable: true, value: pause },
@@ -459,19 +460,32 @@ describe('content PiP shortcuts', () => {
       pipWindow.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', key: 's', bubbles: true, cancelable: true }))
       await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
       if (target === 'close') pipWindow.dispatchEvent(new Event('pagehide'))
+      else if (target === 'timeline') {
+        const timeline = pipWindow.document.querySelector<HTMLInputElement>('[data-pip-control="timeline"]')!
+        timeline.dispatchEvent(new Event('pointerdown'))
+        timeline.value = '9.5'
+        timeline.dispatchEvent(new Event('input'))
+      }
       else if (target === 'video') pipWindow.dispatchEvent(new MouseEvent('click', { button: 0, bubbles: true, cancelable: true }))
       else pipWindow.document.querySelector<HTMLButtonElement>('[data-pip-control="playback"]')?.click()
       if (target === 'close') {
         expect(document.querySelector('video')).toBe(video)
         expect(pause).not.toHaveBeenCalled()
-      } else expect(pause).toHaveBeenCalledOnce()
+      } else if (target !== 'timeline') expect(pause).toHaveBeenCalledOnce()
       finish({ text: 'WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nTwo' })
       // Flush the bounded metadata/seek/play promise chain after the late delivery.
       for (let index = 0; index < 12; index++) await Promise.resolve()
       expect(play).not.toHaveBeenCalled()
       expect(paused).toBe(target !== 'close')
       expect(pipWindow.document.querySelector('[data-hint-loading]')).toBeNull()
-      expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.some(([message]) => (message as { action?: string }).action === 'seekTo')).toBe(false)
+      if (target === 'timeline') {
+        pipWindow.document.querySelector('[data-pip-control="timeline"]')!.dispatchEvent(new Event('pointerup'))
+      }
+      const seeks = vi.mocked(chrome.runtime.sendMessage).mock.calls.flatMap(([message]) => {
+        const { action, value } = message as unknown as { action?: string; value?: number }
+        return action === 'seekTo' ? [value] : []
+      })
+      expect(seeks).toEqual(target === 'timeline' ? [9500] : [])
     } finally { window.removeEventListener('shortcut-override:caption-request', respond); cleanup() }
   })
 
