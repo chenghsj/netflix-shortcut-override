@@ -217,6 +217,8 @@ export const executeNetflixPageApi = (
       let complete = true
       function visit(value: unknown, scope: Scope) {
         if (!value || typeof value !== 'object' || visited[scope].has(value)) return
+        // Enumerating a typed media buffer would allocate a descriptor for each element.
+        if (ArrayBuffer.isView(value)) return
         if (sharedRegistry && value === player && !shared.includes(player)) return
         if (!sharedRegistry && sharedObjects.has(value)) return
         if (pending.length >= 30_000) {
@@ -302,19 +304,28 @@ export const executeNetflixPageApi = (
     // the complete catalog. Match by identity, never silently pick a language.
     const candidates = tracks.filter(track => matchesTrackIds(track, wantedIds))
     if (candidates.some(isOffTextTrack)) throw new Error('track')
+    const key = `${watchId}:${sessionId}:${id}`
+    const snapshot = (url: string | null) => {
+      const currentMs = player.getCurrentTime()
+      if (!Number.isFinite(currentMs)) throw new Error('player')
+      return { key, watchId, url, currentMs }
+    }
+    // An ID-only object can point to a track whose Off flags exist only in the internal catalogue.
+    const hasExplicitFlags = (track: NetflixCaptionTrack) =>
+      track.isNoneTrack === false && track.isForcedNarrative === false
+    const needsInternalFlags = typeof selected === 'string' ||
+      !(hasExplicitFlags(selected) || candidates.some(hasExplicitFlags))
+    const readingObjectSelection = action === 'getCaptionSelection' && typeof selected !== 'string'
+    if (readingObjectSelection && !needsInternalFlags) return snapshot(null)
     const aliases = [...new Set([...wantedIds, ...candidates.flatMap(trackIds)])]
     const publicUrl = (typeof selected === 'object' ? subtitleUrlFromTrack(selected) : null)
       ?? candidates.map(subtitleUrlFromTrack).find(Boolean)
-    // String selections have no flags. Check their other representations even
-    // when the public catalogue already provides a delivery URL.
-    const internalUrl = typeof selected === 'string' || !publicUrl
+    const internalUrl = needsInternalFlags || !publicUrl
       ? findInternalTrackUrl(player, [page.netflix?.player?.MediaSession, page.netflix?.player], aliases, watchId, sessionId)
       : null
     const url = publicUrl ?? internalUrl
-    if (!url) throw new Error('document')
-    const currentMs = player.getCurrentTime()
-    if (!Number.isFinite(currentMs)) throw new Error('player')
-    return { key: `${watchId}:${sessionId}:${id}`, watchId, url, currentMs }
+    if (!url && !readingObjectSelection) throw new Error('document')
+    return snapshot(url)
   }
   const defaultVolume = 0.1
   const clampVolume = (volume: number, fallback = defaultVolume): number => {
@@ -1016,7 +1027,7 @@ export const executeNetflixPageApi = (
       pageWindow.__shortcutOverrideCancelSubtitleRefresh?.()
     }
 
-    if (action === 'getCaptionMetadata') {
+    if (action === 'getCaptionMetadata' || action === 'getCaptionSelection') {
       const watchId = location.pathname.match(/^\/watch\/(\d+)/)?.[1]
       if (!watchId) throw new Error('watch')
       if (!selected) throw new Error('player')

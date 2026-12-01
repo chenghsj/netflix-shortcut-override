@@ -10,25 +10,26 @@ import { getHintManager, type HintRequest } from './hints/hint-manager'
 import { CAPTION_REQUEST_EVENT, CAPTION_RESPONSE_EVENT, readCaptionEvent } from '@/shared/netflix-caption-events'
 import { getBrowserCapabilities } from '@/shared/browser-capabilities'
 import { sendNetflixApi } from './netflix-api-client'
+import type { CaptionLookup, CaptionMetadata } from '@/shared/netflix-api'
 
-type Metadata = { key: string; watchId: string; url: string; currentMs: number }
 class SubtitleNavigationFailure extends Error {
   diagnostic?: string
   readonly code: SubtitleNavigationFailureCode
   constructor(code: SubtitleNavigationFailureCode) { super(code); this.code = code }
 }
 let requestId = 0
-export function requestCaptionMetadata(signal?: AbortSignal): Promise<Metadata> {
+export function requestCaptionMetadata(signal?: AbortSignal, action: CaptionLookup = 'getCaptionMetadata'): Promise<CaptionMetadata> {
   return new Promise((resolve, reject) => {
     const id = `caption-${Date.now()}-${++requestId}`
     const cleanup = () => { window.clearTimeout(timer); window.removeEventListener(CAPTION_RESPONSE_EVENT, handler); signal?.removeEventListener('abort', abort) }
     const abort = () => { cleanup(); reject(new SubtitleNavigationFailure('bridge')) }
     const deliver = (value: unknown, error: unknown) => {
       cleanup()
-      const metadata = value as Partial<Metadata> | null | undefined
-      if (!metadata || typeof metadata.key !== 'string' || typeof metadata.watchId !== 'string' || typeof metadata.url !== 'string' || typeof metadata.currentMs !== 'number' || !Number.isFinite(metadata.currentMs)) {
+      const metadata = value as Partial<CaptionMetadata> | null | undefined
+      const validUrl = typeof metadata?.url === 'string' || (action === 'getCaptionSelection' && metadata?.url === null)
+      if (!metadata || typeof metadata.key !== 'string' || typeof metadata.watchId !== 'string' || !validUrl || typeof metadata.currentMs !== 'number' || !Number.isFinite(metadata.currentMs)) {
         reject(new SubtitleNavigationFailure(typeof error === 'string' && ['watch', 'player', 'track', 'document'].includes(error) ? error as SubtitleNavigationFailureCode : 'bridge'))
-      } else resolve(metadata as Metadata)
+      } else resolve(metadata as CaptionMetadata)
     }
     const handler = (event: Event) => {
       const detail = readCaptionEvent(event)
@@ -40,14 +41,14 @@ export function requestCaptionMetadata(signal?: AbortSignal): Promise<Metadata> 
     if (!getBrowserCapabilities().requiresNetflixPageBridge) {
       // Firefox playback commands already use MAIN-world background injection.
       // Do not depend on a dynamically imported page bridge for metadata either.
-      void sendNetflixApi('getCaptionMetadata').then(
+      void sendNetflixApi(action).then(
         response => deliver(response.success ? response.result?.captionMetadata : null, response.result?.error),
         () => deliver(null, 'bridge'),
       )
       return
     }
     window.addEventListener(CAPTION_RESPONSE_EVENT, handler)
-    window.dispatchEvent(new CustomEvent(CAPTION_REQUEST_EVENT, { detail: JSON.stringify({ source: 'shortcut-override', id }) }))
+    window.dispatchEvent(new CustomEvent(CAPTION_REQUEST_EVENT, { detail: JSON.stringify({ source: 'shortcut-override', id, action }) }))
   })
 }
 
@@ -92,7 +93,8 @@ type NavigationContext = {
   expectingPlay: boolean
 }
 
-async function downloadTimings(metadata: Metadata, doc: Document, locale: Locale, signal: AbortSignal) {
+async function downloadTimings(metadata: CaptionMetadata, doc: Document, locale: Locale, signal: AbortSignal) {
+  if (metadata.url === null) throw new SubtitleNavigationFailure('document')
   const manager = getHintManager(doc)
   const loading: HintRequest = { type: 'text', label: SUBTITLE_NAVIGATION_COPY[locale].loading, durationMs: null, loading: true }
   manager.show(loading)
@@ -171,21 +173,32 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
     getHintManager(doc).show({ type: 'text', label: failure?.diagnostic ? `${label} (${failure.diagnostic})` : label })
   }
 
-  const executeCommand = async (context: NavigationContext, command: NavigationCommand, track: NavigationTrack, metadata: Metadata) => {
+  const executeCommand = async (context: NavigationContext, command: NavigationCommand, track: NavigationTrack, selection: CaptionMetadata, queued: boolean) => {
     const { action, request } = command
     const { doc, video } = context
     const { history, controller: { signal } } = track
     if (signal.aborted || !enabled(context, command)) return
     const owner = video ?? doc
     let cached = timingCache.get(owner)
+    // Chromium reads the selection synchronously at keydown. Firefox can
+    // deliver its background snapshot after the user has switched tracks.
+    let refreshSelection = queued || !getBrowserCapabilities().requiresNetflixPageBridge
     if (cached?.key !== track.key) {
+      let metadata = selection
+      if (selection.url === null) {
+        // The selection read discovered a new track. Resolve its delivery URL.
+        metadata = await requestCaptionMetadata(signal)
+        if (signal.aborted || !enabled(context, command)) return
+        if (metadata.key !== track.key) return track.controller.abort()
+      }
       const locale = resolveLocalePreference(getSettings().locale)
       const timings = await downloadTimings(metadata, doc, locale, signal)
       if (signal.aborted || !isCurrent(context)) return
       cached = { key: track.key, timings }
       timingCache.set(owner, cached)
+      refreshSelection = true
     }
-    const latest = await requestCaptionMetadata(signal)
+    const latest = refreshSelection ? await requestCaptionMetadata(signal, 'getCaptionSelection') : selection
     if (signal.aborted || !enabled(context, command)) return
     if (latest.key !== track.key) return track.controller.abort()
     const rate = video && !video.paused ? video.playbackRate : 0
@@ -202,7 +215,7 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
     if (action !== 'replay' || !video || !enabled(context, command)) return
 
     // A seek reply can arrive after a track change or a manual playback action.
-    const afterSeek = await requestCaptionMetadata(signal)
+    const afterSeek = await requestCaptionMetadata(signal, 'getCaptionSelection')
     if (signal.aborted || !enabled(context, command)) return
     if (afterSeek.key !== track.key) return track.controller.abort()
     context.expectingPlay = video.paused
@@ -227,7 +240,7 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
     }, SEEK_CONFIRMATION_MS)
   }
 
-  const enqueue = (context: NavigationContext, command: NavigationCommand, metadata: Metadata) => {
+  const enqueue = (context: NavigationContext, command: NavigationCommand, metadata: CaptionMetadata, queued: boolean) => {
     if (!context.track || context.track.key !== metadata.key || context.track.controller.signal.aborted) {
       context.track?.controller.abort()
       context.track = { key: metadata.key, controller: new AbortController(), history: new SubtitleSeekHistory() }
@@ -235,7 +248,7 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
     const track = context.track
     const run = async () => {
       try {
-        await executeCommand(context, command, track, metadata)
+        await executeCommand(context, command, track, metadata, queued)
       } catch (error) {
         if (!track.controller.signal.aborted && isCurrent(context)) {
           showFailure(context.doc, error)
@@ -253,9 +266,10 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
   // bridge replies out of order. Admitting a new track aborts the old download.
   const scheduleCommand = async (context: NavigationContext, command: NavigationCommand) => {
     const previous = context.lastScheduled
-    let selected: Metadata | SubtitleNavigationFailure
+    let selected: CaptionMetadata | SubtitleNavigationFailure
     try {
-      selected = await requestCaptionMetadata(context.controller.signal)
+      const action = timingCache.has(context.video ?? context.doc) ? 'getCaptionSelection' : 'getCaptionMetadata'
+      selected = await requestCaptionMetadata(context.controller.signal, action)
     } catch (error) {
       selected = error instanceof SubtitleNavigationFailure ? error : new SubtitleNavigationFailure('bridge')
     }
@@ -266,7 +280,7 @@ export function createSubtitleNavigation(getSettings: () => ShortcutSettings, se
       showFailure(context.doc, selected)
       return
     }
-    return { finished: enqueue(context, command, selected) }
+    return { finished: enqueue(context, command, selected, previous !== undefined) }
   }
 
   return {

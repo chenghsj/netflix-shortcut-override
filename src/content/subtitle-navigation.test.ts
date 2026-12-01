@@ -316,6 +316,49 @@ it('preserves a press received after a manual seek began when its completion arr
   expect(fixture.seek).toHaveBeenCalledExactlyOnceWith(1000)
 })
 
+it('rechecks a cached selection if its press waited for an earlier seek', async () => {
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  const warm = fixture.press('next')
+  await fixture.waitForDownload()
+  fixture.deliver()
+  await warm
+
+  let finishSeek!: () => void
+  fixture.seek.mockImplementationOnce(() => new Promise(resolve => {
+    finishSeek = () => resolve({ response: { success: true }, failureLabel: null })
+  }))
+  const first = fixture.press('next')
+  await vi.waitFor(() => expect(finishSeek).toBeTypeOf('function'))
+  const queued = fixture.press('previous')
+  fixture.clock.key = '123:player:fr'
+  finishSeek()
+  await Promise.all([first, queued])
+  expect(fixture.seek.mock.calls).toEqual([[1000], [3000]])
+})
+
+it('rechecks a Firefox selection that changed before its background reply arrived', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Firefox/156.0')
+  const fixture = pendingSubtitleNavigation(500)
+  onTestFinished(fixture.cleanup)
+  let holdSelection = false
+  let deliverSelection!: () => void
+  fixture.fetch.mockImplementation((message: unknown, reply) => {
+    if ((message as { type: string }).type === 'FETCH_NETFLIX_CAPTION') return Promise.resolve({ text: captionText }) as never
+    const snapshot = { ...fixture.clock }
+    const respond = () => { if (typeof reply === 'function') reply({ success: true, result: { captionMetadata: snapshot } }) }
+    if (holdSelection) { holdSelection = false; deliverSelection = respond }
+    else respond()
+  })
+  await fixture.press('next')
+  holdSelection = true
+  const pending = fixture.press('next')
+  fixture.clock.key = '123:player:fr'
+  deliverSelection()
+  await pending
+  expect(fixture.seek.mock.calls).toEqual([[1000]])
+})
+
 it('finishes an issued seek before seeking on a new track and skips the superseded replay', async () => {
   const fixture = pendingSubtitleNavigation(3500)
   onTestFinished(fixture.cleanup)

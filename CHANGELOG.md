@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.4
+
+- Previous, Next and Replay reuse loaded subtitle timings with fewer player lookups when Netflix provides the track’s status directly.
+- Turning subtitles off while timings load cancels the pending jump. If subtitles turn off during a Replay seek, playback stays paused. Both checks handle changes reported only in Netflix’s internal track catalogue.
+
 ## v0.7.3
 
 - Repeated Previous and Next subtitle presses now move one cue per press, including while subtitles load. Just before a new cue starts, Next jumps to it and Replay returns to the most recently started cue.

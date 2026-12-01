@@ -83,7 +83,7 @@ window.addEventListener(CAPTION_REQUEST_EVENT, (event: Event) => {
     }))
   }
   try {
-    respond({ metadata: getCaptionMetadata() })
+    respond({ metadata: getCaptionMetadata(detail.action === 'getCaptionSelection' ? detail.action : 'getCaptionMetadata') })
   } catch (error) {
     const code = error instanceof Error && ['watch', 'player', 'track', 'document'].includes(error.message) ? error.message : 'player'
     respond({ error: code })

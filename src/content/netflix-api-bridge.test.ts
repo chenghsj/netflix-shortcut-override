@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { requestCaptionMetadata } from './subtitle-navigation'
+import { createSubtitleNavigation, requestCaptionMetadata } from './subtitle-navigation'
 import { CAPTION_REQUEST_EVENT, CAPTION_RESPONSE_EVENT } from '@/shared/netflix-caption-events'
+import { createNetflixPlaybackSession } from './netflix-playback-session'
+import { DEFAULT_SETTINGS } from '@/shared/shortcut-settings'
 import type { SubtitleFavorite } from '@/shared/subtitle-favorites'
 
 import {
@@ -107,6 +109,95 @@ describe('main-world Netflix API bridge', () => {
 
   it('returns caption failure codes through the string protocol', async () => {
     await expect(requestCaptionMetadata()).rejects.toThrow('watch')
+  })
+
+  it('seeks during playback with one selection read and no delivery lookup on a warm track with explicit flags', async () => {
+    window.history.replaceState(null, '', '/watch/123')
+    const video = document.createElement('video')
+    document.body.append(video)
+    Object.defineProperty(video, 'paused', { value: false })
+    let track = { trackId: 'en', isNoneTrack: false, isForcedNarrative: false }
+    const getTextTrack = vi.fn(() => track)
+    const delivery = { tracks: [
+      { trackId: 'en', url: 'https://a.nflxvideo.net/en.vtt' },
+      { trackId: 'fr', url: 'https://a.nflxvideo.net/fr.vtt' },
+    ] }
+    const getInternalPlayer = vi.fn(() => delivery)
+    let currentMs = 500
+    const player = { getCurrentTime: () => currentMs, getTextTrack, getInternalPlayer }
+    const videoPlayer = { getAllPlayerSessionIds: () => ['player'], getVideoPlayerBySessionId: () => player }
+    Object.assign(window, { netflix: { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer }) } } } } })
+    const session = createNetflixPlaybackSession()
+    const seek = vi.spyOn(session, 'seekTo').mockResolvedValue({ response: { success: true }, failureLabel: null })
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    settings.subtitleNavigation.enabled = true
+    const nav = createSubtitleNavigation(() => settings, session, vi.fn())
+    const fetch = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation((message: unknown) => Promise.resolve({
+      text: (message as { url: string }).url.endsWith('/fr.vtt')
+        ? 'WEBVTT\n\n00:00:03.000 --> 00:00:05.000\nBonjour'
+        : 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFirst\n\n00:00:04.000 --> 00:00:05.000\nSecond',
+    }) as never)
+    try {
+      await nav.execute('next', document)
+      expect(seek).toHaveBeenLastCalledWith(1000)
+      getTextTrack.mockClear()
+      getInternalPlayer.mockClear()
+      currentMs = 2600
+      await nav.execute('next', document)
+      expect(seek).toHaveBeenLastCalledWith(4000)
+      expect(getTextTrack).toHaveBeenCalledTimes(1)
+      expect(getInternalPlayer).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      track = { ...track, trackId: 'fr' }
+      await nav.execute('next', document)
+      expect(seek).toHaveBeenLastCalledWith(3000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'https://a.nflxvideo.net/fr.vtt' }))
+    } finally { nav.cancel(); fetch.mockRestore(); video.remove() }
+  })
+
+  it('checks an ID-only track after downloading timings and before resuming replay', async () => {
+    window.history.replaceState(null, '', '/watch/123')
+    const video = document.createElement('video')
+    document.body.append(video)
+    const selection = { trackId: 'en' }
+    const normalTrack = { ...selection, url: 'https://a.nflxvideo.net/en.vtt', isNoneTrack: false, isForcedNarrative: false }
+    let internalTrack = normalTrack
+    const player = {
+      getCurrentTime: () => 1500,
+      getTextTrack: () => selection,
+      getInternalPlayer: () => ({ tracks: [internalTrack] }),
+    }
+    const videoPlayer = { getAllPlayerSessionIds: () => ['player'], getVideoPlayerBySessionId: () => player }
+    Object.assign(window, { netflix: { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer }) } } } } })
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    settings.subtitleNavigation.enabled = true
+    settings.subtitleNavigation.bindings.replay.enabled = true
+    const session = createNetflixPlaybackSession()
+    const success = { response: { success: true }, failureLabel: null }
+    const seek = vi.spyOn(session, 'seekTo').mockResolvedValue(success)
+    const play = vi.spyOn(session, 'play').mockResolvedValue(success)
+    const nav = createSubtitleNavigation(() => settings, session, vi.fn())
+    const fetch = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(() => {
+      internalTrack = { ...normalTrack, isForcedNarrative: true }
+      return Promise.resolve({ text: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFirst\n\n00:00:03.000 --> 00:00:04.000\nSecond' }) as never
+    })
+    try {
+      await nav.execute('next', document)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(seek).not.toHaveBeenCalled()
+
+      internalTrack = normalTrack
+      seek.mockImplementationOnce(async () => {
+        internalTrack = { ...normalTrack, isNoneTrack: true }
+        return success
+      })
+      await nav.execute('replay', document)
+      expect(seek).toHaveBeenCalledExactlyOnceWith(1000)
+      expect(play).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally { nav.cancel(); fetch.mockRestore(); video.remove() }
   })
 
   it('ignores malformed or untrusted caption requests', () => {

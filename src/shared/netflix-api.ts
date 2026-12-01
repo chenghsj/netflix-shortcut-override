@@ -16,12 +16,15 @@ export const NETFLIX_API_ACTIONS = [
   'setPlaybackRate',
   'getSubtitleState',
   'getCaptionMetadata',
+  'getCaptionSelection',
   'toggleSubtitles',
   'cycleSubtitleTrack',
   'cycleAudioTrack',
 ] as const
 
 export type NetflixApiAction = (typeof NETFLIX_API_ACTIONS)[number]
+export type CaptionLookup = Extract<NetflixApiAction, 'getCaptionMetadata' | 'getCaptionSelection'>
+export type CaptionMetadata = { key: string; watchId: string; currentMs: number; url: string | null }
 
 export type NetflixApiMessage = {
   type: typeof NETFLIX_API_MESSAGE_TYPE
@@ -62,7 +65,7 @@ export type NetflixPageResult = {
   subtitleTrackIsClosedCaption?: boolean
   subtitleCycleOutcome?: 'no-tracks-available'
   subtitleDiagnostics?: string
-  captionMetadata?: { key: string; watchId: string; url: string; currentMs: number }
+  captionMetadata?: CaptionMetadata
   currentTime?: number
   targetTime?: number
   error?: string

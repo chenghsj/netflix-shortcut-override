@@ -45,6 +45,7 @@ it.each([{ isNoneTrack: true }, { isForcedNarrative: true }])('rejects off track
   player.getTimedTextTrackList = () => []
   // Only the internal representation identifies the public URL as an Off track.
   expect(() => getCaptionMetadata()).toThrow('track')
+  expect(() => getCaptionMetadata('getCaptionSelection')).toThrow('track')
   player.getTextTrackList = () => []
   expect(() => getCaptionMetadata()).toThrow('track')
 })
@@ -71,14 +72,28 @@ it('rejects stale sessions and aliases into an unlabelled shared catalogue', () 
   expect(getCaptionMetadata().url).toBe(current.url)
 })
 
-it('follows a public ID alias to an internal forced narrative flag', () => {
+it.each(['public', { trackId: 'public' }])('follows a public ID alias from %j to an internal forced narrative flag', selected => {
   const reference = { trackId: 'public', new_track_id: 'internal', url: 'https://a.nflxvideo.net/forced.xml' }
   const player = {
-    getCurrentTime: () => 500, getTextTrack: () => 'public', getTextTrackList: () => [reference],
+    getCurrentTime: () => 500, getTextTrack: () => selected, getTextTrackList: () => [reference],
     getInternalPlayer: () => ({ tracks: [{ id: 'internal', rawTrackType: 'FORCED_NARRATIVE' }] }),
   }
   installCaptionPlayer(player, {})
   expect(() => getCaptionMetadata()).toThrow('track')
+  expect(() => getCaptionMetadata('getCaptionSelection')).toThrow('track')
+})
+
+it('resolves a string selection without inspecting the contents of media buffers', () => {
+  const bytes = new Uint8Array(1024)
+  const track = { trackId: 'en', url: 'https://a.nflxvideo.net/en.vtt' }
+  installCaptionPlayer({ getCurrentTime: () => 500, getTextTrack: () => 'en' }, {
+    sessionId: 'current', buffer: bytes, tracks: [track],
+  })
+  const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors')
+  try {
+    expect(getCaptionMetadata('getCaptionSelection')).toMatchObject({ key: '123:current:en', url: track.url })
+    expect(descriptors.mock.calls.some(([object]) => object === bytes)).toBe(false)
+  } finally { descriptors.mockRestore() }
 })
 
 it('resolves the selected track reference through the complete subtitle catalogue', () => {
@@ -149,4 +164,5 @@ it('matches internal tracks across id and new_track_id and rejects forced narrat
   // When subtitles are turned off onto a forced narrative track, treat it as off ('track').
   Object.assign(selected, { isForcedNarrative: true })
   expect(() => getCaptionMetadata()).toThrow('track')
+  expect(() => getCaptionMetadata('getCaptionSelection')).toThrow('track')
 })
