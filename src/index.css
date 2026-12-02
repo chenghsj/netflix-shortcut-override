@@ -29,6 +29,8 @@
 }
 
 :root:not([data-ui-style]) {
+  --popover: Canvas;
+  --popover-foreground: CanvasText;
   color-scheme: light dark;
   background-color: Canvas;
   color: CanvasText;

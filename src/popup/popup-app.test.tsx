@@ -106,6 +106,68 @@ describe('PopupApp', () => {
     expect(enabled).toHaveFocus()
   })
 
+  it('accepts a search while settings load and uses the saved bindings for its results', async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    settings.enabled = false
+    settings.bindings.playPause.key = { ...settings.bindings.playPause.key!, code: 'F20', key: 'F20' }
+    await saveSettings(settings)
+    const read = vi.mocked(chrome.storage.sync.get).getMockImplementation()!
+    let finishRead!: () => void
+    vi.mocked(chrome.storage.sync.get).mockImplementationOnce((keys, callback) => {
+      finishRead = () => read(keys, callback)
+    })
+
+    render(<PopupApp />)
+    const search = screen.getByRole('searchbox')
+    expect(search).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Open options' })).toBeEnabled()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText('Play / Pause')).not.toBeInTheDocument()
+    fireEvent.change(search, { target: { value: 'F20' } })
+
+    await act(async () => { finishRead() })
+    expect(search).toHaveFocus()
+    expect(search).toHaveValue('F20')
+    expect(screen.getByText('Play / Pause')).toBeVisible()
+    expect(screen.getByRole('switch', { name: 'Enable extension' })).not.toBeChecked()
+  })
+
+  it('hides unconfirmed settings after a read failure and keeps the query when retrying', async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    settings.enabled = false
+    settings.bindings.playPause.key = { ...settings.bindings.playPause.key!, code: 'F20', key: 'F20' }
+    await saveSettings(settings)
+    vi.mocked(chrome.storage.sync.get).mockImplementationOnce((_keys, callback) => {
+      Object.defineProperty(chrome.runtime, 'lastError', { configurable: true, value: { message: 'Storage unavailable' } })
+      try { callback({}) } finally { Reflect.deleteProperty(chrome.runtime, 'lastError') }
+    })
+    render(<PopupApp />)
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'F20' } })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not load settings')
+    expect(alert).toHaveTextContent('Storage unavailable')
+    expect(screen.queryByText(/Settings were not saved/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText('Play / Pause')).not.toBeInTheDocument()
+
+    const read = vi.mocked(chrome.storage.sync.get).getMockImplementation()!
+    let completeRetry!: () => void
+    vi.mocked(chrome.storage.sync.get).mockImplementationOnce((keys, callback) => {
+      completeRetry = () => read(keys, callback)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(screen.getByText('Loading')).toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    await act(async () => { completeRetry() })
+    expect(search).toHaveValue('F20')
+    expect(search).toHaveFocus()
+    expect(screen.getByText('Play / Pause')).toBeVisible()
+    expect(screen.getByRole('switch', { name: 'Enable extension' })).not.toBeChecked()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('shows nested hold speed and keeps its parent when searching, while respecting disabled and hidden state', async () => {
     const settings: ShortcutSettings = structuredClone(DEFAULT_SETTINGS)
     settings.holdSpeed.speed = 2.75

@@ -44,9 +44,10 @@ describe('useShortcutSettingsForm', () => {
 
     await act(async () => ready.reject(new Error('Unable to read storage.')))
 
-    expect(result.current.loaded).toBe(true)
+    expect(result.current.loaded).toBe(false)
     expect(result.current.settings.enabled).toBe(false)
-    expect(result.current.saveError).toBe('Unable to read storage.')
+    expect(result.current.loadState).toEqual({ status: 'failed', message: 'Unable to read storage.' })
+    expect(result.current.saveError).toBeNull()
   })
 
   it('keeps the optimistic settings after the save succeeds', async () => {

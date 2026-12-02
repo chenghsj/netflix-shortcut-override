@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.5
+
+- Start typing as soon as the toolbar popup opens. When saved settings arrive, the popup shows the matching shortcuts and their assigned keys.
+- If settings cannot be read, the popup and settings page offer a Retry button. Retrying in the popup keeps your search text.
+- The Other products menu and Compatibility dialog now have opaque backgrounds in light and dark mode while popup settings load.
+
 ## v0.7.4
 
 - Previous, Next and Replay reuse loaded subtitle timings with fewer player lookups when Netflix provides the track’s status directly.

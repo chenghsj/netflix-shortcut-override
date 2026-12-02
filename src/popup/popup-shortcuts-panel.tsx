@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { ChoiceCombobox } from '@/components/choice-combobox'
 import { KeyBindingKbd } from '@/components/key-binding-kbd'
 import { GeneralSettingsFields, PlaybackPreferenceFields } from '@/components/settings-fields'
+import { SettingsLoadError } from '@/components/settings-load-error'
 import { Badge } from '@/components/app-ui/badge'
 import { Button } from '@/components/app-ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/app-ui/input-group'
@@ -42,8 +43,35 @@ type PopupShortcutsPanelProps = Pick<ReturnType<typeof useShortcutSettingsForm>,
   onOpenSettingsPage: (page: OptionsPage) => void
 }
 
-export function PopupShortcutsPanel({ settings, updateSettings, locale, supportsSubtitlePreservingPip,
-  category, onCategoryChange, query, onQueryChange, onOpenSettingsPage }: PopupShortcutsPanelProps) {
+export function PopupShortcutsPanel({ loadState, retryLoad, onQueryChange, ...props }: PopupShortcutsPanelProps &
+  Pick<ReturnType<typeof useShortcutSettingsForm>, 'loadState' | 'retryLoad'>) {
+  const { locale, category, query } = props
+  const copy = getCopy(locale)
+  const browserCopy = OPTIONS_LAYOUT_COPY[locale]
+  const searchCopy = SETTINGS_SEARCH_COPY[locale]
+  const input = useRef<HTMLInputElement>(null)
+  const searchShortcut = useSearchShortcut(input)
+  const showingSettings = !query.trim() && (category === 'general' || category === 'automation')
+
+  return <section aria-label={loadState.status === 'ready' ? (showingSettings ? browserCopy.settings : copy.shortcuts) : undefined}
+    className="app-popup-shortcuts flex flex-col gap-3 font-normal">
+    <InputGroup>
+      <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
+      <InputGroupInput ref={input} autoFocus type="text" role="searchbox" enterKeyHint="search" className="text-sm" aria-label={searchCopy.search} placeholder={searchCopy.search} aria-keyshortcuts={searchShortcut.ariaKeyShortcuts}
+        value={query} onChange={event => onQueryChange(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') onQueryChange('') }} />
+      <InputGroupAddon align="inline-end" className="pr-3 has-[>kbd]:mr-0"><kbd aria-hidden="true" className="whitespace-nowrap font-sans text-xs font-normal text-muted-foreground">{searchShortcut.label}</kbd></InputGroupAddon>
+      {query && <InputGroupAddon align="inline-end"><Button type="button" variant="ghost" size="icon-sm" aria-label={browserCopy.clear}
+        onClick={() => { onQueryChange(''); input.current?.focus() }}><XIcon /></Button></InputGroupAddon>}
+    </InputGroup>
+    {loadState.status === 'loading' && <p role="status" className="text-sm text-muted-foreground">{copy.loading}</p>}
+    {loadState.status === 'failed' && <SettingsLoadError copy={copy} message={loadState.message}
+      onRetry={() => { input.current?.focus(); retryLoad() }} />}
+    {loadState.status === 'ready' && <PopupShortcutResults {...props} />}
+  </section>
+}
+
+function PopupShortcutResults({ settings, updateSettings, locale, supportsSubtitlePreservingPip,
+  category, onCategoryChange, query, onOpenSettingsPage }: Omit<PopupShortcutsPanelProps, 'onQueryChange'>) {
   const copy = getCopy(locale)
   const browserCopy = OPTIONS_LAYOUT_COPY[locale]
   const searchCopy = SETTINGS_SEARCH_COPY[locale]
@@ -59,9 +87,7 @@ export function PopupShortcutsPanel({ settings, updateSettings, locale, supports
   const groups = nestedGroups.map(group => ({ ...group, actions: new Set(catalog.groups[group.id].actions) }))
   const nestedActions = new Set(groups.flatMap(group => [...group.actions]))
   const isNestedRow = (row: PopupShortcutRow) => row.target.group === 'general' && nestedActions.has(row.target.action)
-  const input = useRef<HTMLInputElement>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
-  const searchShortcut = useSearchShortcut(input)
   const categories = getPopupShortcutCategories(settings, locale)
   const settingsPages = [
     { value: 'general', label: copy.quickSettings },
@@ -168,15 +194,7 @@ export function PopupShortcutsPanel({ settings, updateSettings, locale, supports
     </section>
   }
 
-  return <section aria-label={!searching && visibleSettingsPages.length ? browserCopy.settings : copy.shortcuts} className="app-popup-shortcuts flex flex-col gap-3 font-normal">
-    <InputGroup>
-      <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
-      <InputGroupInput ref={input} autoFocus type="text" role="searchbox" enterKeyHint="search" className="text-sm" aria-label={searchCopy.search} placeholder={searchCopy.search} aria-keyshortcuts={searchShortcut.ariaKeyShortcuts}
-        value={query} onChange={event => onQueryChange(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') onQueryChange('') }} />
-      <InputGroupAddon align="inline-end" className="pr-3 has-[>kbd]:mr-0"><kbd aria-hidden="true" className="whitespace-nowrap font-sans text-xs font-normal text-muted-foreground">{searchShortcut.label}</kbd></InputGroupAddon>
-      {query && <InputGroupAddon align="inline-end"><Button type="button" variant="ghost" size="icon-sm" aria-label={browserCopy.clear}
-        onClick={() => { onQueryChange(''); input.current?.focus() }}><XIcon /></Button></InputGroupAddon>}
-    </InputGroup>
+  return <>
     {!searching && <div className="flex items-center gap-2">
       <ChoiceCombobox<PopupCategory> changeAfterClose label={popupCopy.navigation} value={category} optionsHeading={copy.shortcuts}
         options={categories.map(({ id, label }) => ({ value: id, label }))}
@@ -218,5 +236,5 @@ export function PopupShortcutsPanel({ settings, updateSettings, locale, supports
         ? <GeneralSettingsFields settings={settings} locale={locale} updateSettings={updateSettings} visibleFields={matchingFields} />
         : <PlaybackPreferenceFields settings={settings} locale={locale} updateSettings={updateSettings} visibleFields={matchingFields} />}
     </section>)}
-  </section>
+  </>
 }

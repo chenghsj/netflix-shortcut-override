@@ -51,6 +51,7 @@ import { SettingLabelWithTooltip } from '@/components/setting-label-with-tooltip
 import { Label } from '@/components/app-ui/label'
 import { Popover, PopoverAnchor, PopoverArrow, PopoverContent } from '@/components/app-ui/popover'
 import { SettingsSaveStatus } from '@/components/settings-save-status'
+import { SettingsLoadError } from '@/components/settings-load-error'
 import { GeneralSettingsFields, PlaybackPreferenceFields } from '@/components/settings-fields'
 import { Alert, AlertTitle } from '@/components/app-ui/alert'
 import { Badge } from '@/components/app-ui/badge'
@@ -175,6 +176,8 @@ export function OptionsApp() {
   const {
     settings: savedSettings,
     loaded,
+    loadState,
+    retryLoad,
     saveError,
     updateSettings: persistSettings,
     replaceSettings,
@@ -439,6 +442,9 @@ export function OptionsApp() {
       onOpenChange={open => setManaging(id, open)} onApply={() => { management.apply(); setManagingPage(null); editor.dismissConflict(); seekEditor.dismissConflict() }} />
   }
 
+  if (loadState.status === 'failed') return <main className="p-6">
+    <SettingsLoadError copy={copy} message={loadState.message} onRetry={retryLoad} />
+  </main>
   if (!loaded) return null
 
   const subtitleEnableGuidance = <>

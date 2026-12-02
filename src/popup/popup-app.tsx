@@ -43,7 +43,7 @@ const openOptionsPage = (beforeNavigate: () => void, page?: OptionsLink) => {
 export function PopupApp() {
   const [category, setCategory] = useState<PopupCategory>('playback')
   const [shortcutQuery, setShortcutQuery] = useState('')
-  const { settings, loaded, saveError, updateSettings } = useShortcutSettingsForm()
+  const { settings, loaded, loadState, retryLoad, saveError, updateSettings } = useShortcutSettingsForm()
   const {
     pageStatus, isPageLoadingLong, resolvePlaybackFocusTarget, diagnosticsState, diagnosticsTriggerState,
     diagnosticsOpen, setDiagnosticsOpen, reloadNetflixPage,
@@ -68,10 +68,8 @@ export function PopupApp() {
     }
   }
 
-  if (!loaded) return <main className="h-40 w-full bg-background" aria-label={copy.loading} />
-
   return <TooltipProvider>
-    <main className="popup-shell flex w-full flex-col bg-background text-sm text-foreground">
+    <main className="popup-shell flex w-full flex-col bg-background text-sm text-foreground" aria-label={loadState.status === 'loading' ? copy.loading : undefined}>
       <header className="flex shrink-0 flex-col gap-1 border-b border-border px-3 py-3">
         <div className="flex min-h-8 items-center gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -79,10 +77,12 @@ export function PopupApp() {
             <h1 className="min-w-0 flex-1 truncate font-heading text-base font-black leading-tight">Shortcut Override</h1>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Switch id="popup-enable-shortcut-override" checked={settings.enabled}
-              onCheckedChange={enabled => updateSettings(current => ({ ...current, enabled }))} aria-label={copy.enabled}
-              title={copy.enabledDesc} aria-describedby="popup-enabled-description" />
-            <span id="popup-enabled-description" className="sr-only">{copy.enabledDesc}</span>
+            {loaded && <>
+              <Switch id="popup-enable-shortcut-override" checked={settings.enabled}
+                onCheckedChange={enabled => updateSettings(current => ({ ...current, enabled }))} aria-label={copy.enabled}
+                title={copy.enabledDesc} aria-describedby="popup-enabled-description" />
+              <span id="popup-enabled-description" className="sr-only">{copy.enabledDesc}</span>
+            </>}
             {pageStatus === 'watch' && diagnosticsTriggerState !== 'reload-required' && <CompatibilityDiagnosticsDialog
               copy={copy} open={diagnosticsOpen} state={diagnosticsState} triggerState={diagnosticsTriggerState}
               warning={diagnosticsState.status !== 'loading' && Boolean(statusText)}
@@ -103,9 +103,9 @@ export function PopupApp() {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
         <div className="flex flex-col gap-3">
-          <FeatureAnnouncementCard announcement={subtitleNavigationAnnouncement} copy={FEATURE_ANNOUNCEMENT_COPY[locale]}
-            onEnable={() => openOptionsPage(suppressFocusRestoration, 'subtitleNavigation')} />
-          <PopupShortcutsPanel settings={settings} updateSettings={updateSettings} locale={locale} supportsSubtitlePreservingPip={browserCapabilities.supportsSubtitlePreservingPip}
+          {loaded && <FeatureAnnouncementCard announcement={subtitleNavigationAnnouncement} copy={FEATURE_ANNOUNCEMENT_COPY[locale]}
+            onEnable={() => openOptionsPage(suppressFocusRestoration, 'subtitleNavigation')} />}
+          <PopupShortcutsPanel loadState={loadState} retryLoad={retryLoad} settings={settings} updateSettings={updateSettings} locale={locale} supportsSubtitlePreservingPip={browserCapabilities.supportsSubtitlePreservingPip}
             category={category} onCategoryChange={setCategory} query={shortcutQuery} onQueryChange={setShortcutQuery}
             onOpenSettingsPage={page => openOptionsPage(suppressFocusRestoration, page)} />
         </div>

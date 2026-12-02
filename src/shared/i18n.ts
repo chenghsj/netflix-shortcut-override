@@ -79,6 +79,8 @@ export type Copy = {
   popupSettings: string
   loading: string
   infoLabel: string
+  settingsLoadError: string
+  retry: string
   settingsSaveError: string
   settingsStorageFull: string
   backupRestore: string
@@ -261,6 +263,8 @@ export const COPY: Record<Locale, Copy> = {
     popupSettings: 'Settings',
     loading: 'Loading',
     infoLabel: '{label} info',
+    settingsLoadError: 'Could not load settings',
+    retry: 'Retry',
     settingsSaveError: 'Settings were not saved',
     settingsStorageFull: 'Settings storage is full. Remove a custom shortcut before saving more.',
     backupRestore: 'Backup and restore',
@@ -476,6 +480,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: '關閉後，所有擴充功能快捷鍵都會停用。',
     quickSettings: '一般設定',
     popupSettings: '設定',
+    settingsLoadError: '無法讀取設定',
+    retry: '重試',
     settingsSaveError: '設定未儲存',
     settingsStorageFull: '設定儲存空間已滿，請先移除自訂快捷鍵再儲存。',
     backupRestore: '備份與還原',
@@ -709,6 +715,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: '关闭后，所有扩展程序快捷键都会停用。',
     quickSettings: '常规设置',
     popupSettings: '设置',
+    settingsLoadError: '无法读取设置',
+    retry: '重试',
     settingsSaveError: '设置未保存',
     settingsStorageFull: '设置存储空间已满，请先移除自定义快捷键再保存。',
     backupRestore: '备份与恢复',
@@ -942,6 +950,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: '無効にすると、拡張機能のすべてのショートカットが無効になります。',
     quickSettings: '一般設定',
     popupSettings: '設定',
+    settingsLoadError: '設定を読み込めませんでした',
+    retry: '再試行',
     settingsSaveError: '設定は保存されませんでした',
     settingsStorageFull: '設定の保存容量がいっぱいです。保存する前にカスタムショートカットを削除してください。',
     backupRestore: 'バックアップと復元',
@@ -1178,6 +1188,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: '끄면 확장 프로그램의 모든 단축키가 비활성화됩니다.',
     quickSettings: '일반 설정',
     popupSettings: '설정',
+    settingsLoadError: '설정을 불러올 수 없습니다',
+    retry: '다시 시도',
     settingsSaveError: '설정이 저장되지 않았습니다',
     settingsStorageFull: '설정 저장 공간이 가득 찼습니다. 저장하기 전에 사용자 지정 단축키를 삭제하세요.',
     backupRestore: '백업 및 복원',
@@ -1413,6 +1425,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: 'Si desactivas la extensión, se deshabilitan todos sus atajos.',
     quickSettings: 'Configuración general',
     popupSettings: 'Configuración',
+    settingsLoadError: 'No se pudo cargar la configuración',
+    retry: 'Reintentar',
     settingsSaveError: 'No se pudo guardar la configuración',
     settingsStorageFull: 'El almacenamiento está lleno. Elimina un atajo personalizado para guardar más.',
     backupRestore: 'Copia de seguridad y restauración',
@@ -1643,6 +1657,8 @@ export const COPY: Record<Locale, Copy> = {
     enabledDesc: 'Ao desativar a extensão, todos os seus atalhos são desativados.',
     quickSettings: 'Configurações gerais',
     popupSettings: 'Configurações',
+    settingsLoadError: 'Não foi possível carregar as configurações',
+    retry: 'Tentar novamente',
     settingsSaveError: 'Não foi possível salvar as configurações',
     settingsStorageFull: 'O armazenamento está cheio. Remova um atalho personalizado para salvar mais.',
     backupRestore: 'Backup e restauração',

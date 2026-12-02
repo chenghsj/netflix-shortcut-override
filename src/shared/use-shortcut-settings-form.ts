@@ -43,13 +43,18 @@ type SaveOutcome =
   | { kind: 'saved'; settings: ShortcutSettings }
   | { kind: 'failed'; error: unknown }
 
+type SettingsLoadState =
+  | { status: 'loading' | 'ready' }
+  | { status: 'failed'; message: string }
+
 export const useShortcutSettingsForm = () => {
   const [settings, setSettings] = useState<ShortcutSettings>(DEFAULT_SETTINGS)
   const [speedDraft, setSpeedDraft] = useState<SpeedDraft>(() =>
     speedDraftFromSettings(DEFAULT_SETTINGS.speed)
   )
   const discardingSpeedFieldRef = useRef<SpeedField | null>(null)
-  const [loaded, setLoaded] = useState(false)
+  const [loadState, setLoadState] = useState<SettingsLoadState>({ status: 'loading' })
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [saveError, setSaveError] = useState<string | null>(null)
   const latestSettingsRef = useRef<ShortcutSettings>(DEFAULT_SETTINGS)
   const confirmedSettingsRef = useRef<ShortcutSettings>(DEFAULT_SETTINGS)
@@ -78,17 +83,11 @@ export const useShortcutSettingsForm = () => {
       confirmedSettingsRef.current = confirmed
       syncDrafts(confirmed)
     })
-    void observation.ready
-      .then(() => {
-        if (active) setSaveError(null)
-      })
-      .catch(error => {
-        if (!active) return
-        setSaveError(error instanceof Error ? error.message : 'Unable to load settings.')
-      })
-      .finally(() => {
-        if (active) setLoaded(true)
-      })
+    void observation.ready.then(() => {
+      if (active) setLoadState({ status: 'ready' })
+    }, error => {
+      if (active) setLoadState({ status: 'failed', message: error instanceof Error ? error.message : '' })
+    })
 
     return () => {
       active = false
@@ -96,7 +95,12 @@ export const useShortcutSettingsForm = () => {
       saveRequestIdRef.current += 1
       observation.unsubscribe()
     }
-  }, [syncDrafts])
+  }, [syncDrafts, loadAttempt])
+
+  const retryLoad = () => {
+    setLoadState({ status: 'loading' })
+    setLoadAttempt(attempt => attempt + 1)
+  }
 
   const settleSave = (request: SaveRequest, outcome: SaveOutcome) => {
     if (!mountedRef.current) return
@@ -217,7 +221,9 @@ export const useShortcutSettingsForm = () => {
 
   return {
     settings,
-    loaded,
+    loaded: loadState.status === 'ready',
+    loadState,
+    retryLoad,
     saveError,
     updateSettings,
     replaceSettings,

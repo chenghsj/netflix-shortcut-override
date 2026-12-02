@@ -78,6 +78,17 @@ async function openPreferredSpeed() {
 }
 
 describe('OptionsApp', () => {
+  it('offers a retry before showing settings when the initial read fails', async () => {
+    await saveSettings({ ...DEFAULT_SETTINGS, enabled: false })
+    vi.mocked(chrome.storage.sync.get).mockImplementationOnce(() => { throw new Error('Storage unavailable') })
+    render(<OptionsApp />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load settings')
+    expect(screen.queryByRole('switch', { name: 'Enable extension' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('switch', { name: 'Enable extension' })).not.toBeChecked()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it.each([
     ['Playback', 'Edit Next episode', 'nextEpisode', 'Record shortcut'],
     ['Seeking and navigation', 'Edit Forward / Rewind 10 seconds', 'seekBackward', 'Rewind'],
